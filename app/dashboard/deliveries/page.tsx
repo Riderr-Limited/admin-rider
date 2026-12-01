@@ -16,8 +16,11 @@ import {
 
 // Statuses the Delivery model actually stores.
 const STATUSES = ['created', 'assigned', 'picked_up', 'delivered', 'completed', 'cancelled', 'failed', 'rescue_requested'];
-// Statuses an admin can force through PUT /admin/deliveries/:id/status that the model also accepts.
-const ADMIN_SETTABLE = ['created', 'picked_up', 'delivered', 'cancelled'];
+// Statuses PUT /admin/deliveries/:id/status accepts. Cancelling goes through POST /deliveries/:id/cancel instead.
+const ADMIN_SETTABLE = ['created', 'assigned', 'picked_up', 'delivered', 'completed', 'failed'];
+// Moving past `created` needs a rider (NO_RIDER otherwise).
+const NEEDS_RIDER = ['assigned', 'picked_up', 'delivered', 'completed'];
+const CANCELLABLE = ['created', 'assigned', 'picked_up'];
 
 const DRIVER_STATUS: Record<string, { label: string; tone: string }> = {
   available: { label: 'Available', tone: 'green' },
@@ -37,13 +40,19 @@ const isClosed = (d: any) => ['delivered', 'completed', 'cancelled', 'failed'].i
 interface DeliveriesProps {
   initialDeliveryId?: string | null;
   onConsumeInitialDeliveryId?: () => void;
+  initialStatus?: string | null;
+  onConsumeInitialStatus?: () => void;
 }
 
-export default function Deliveries({ initialDeliveryId, onConsumeInitialDeliveryId }: DeliveriesProps = {}) {
+export default function Deliveries({ initialDeliveryId, onConsumeInitialDeliveryId, initialStatus, onConsumeInitialStatus }: DeliveriesProps = {}) {
   const [deliveries, setDeliveries] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(initialStatus ?? '');
+  useEffect(() => {
+    if (initialStatus) { setStatus(initialStatus); onConsumeInitialStatus?.(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialStatus]);
   const [source, setSource] = useState('');
   const [companyId, setCompanyId] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -58,6 +67,7 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
   const [busy, setBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [statusTarget, setStatusTarget] = useState<{ delivery: any; status: string } | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<any | null>(null);
   const [exporting, setExporting] = useState(false);
 
   const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 4000); };
@@ -224,26 +234,44 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
           data={selected}
           busy={busy}
           onClose={() => setSelected(null)}
-          onAssign={(deliveryId, driverId) => run(() => api.assignDriver(deliveryId, driverId), 'Rider assigned')}
+          onAssign={(deliveryId, driverId, reassign) => run(() => api.assignDriver(deliveryId, driverId, reassign), reassign ? 'Delivery moved to the new rider' : 'Rider assigned')}
           onStatus={(delivery, s) => setStatusTarget({ delivery, status: s })}
+          onCancel={(delivery) => setCancelTarget(delivery)}
         />
       )}
 
       {statusTarget && (
         <ReasonModal
           title={`Mark as ${humanize(statusTarget.status)}`}
-          description={<>Override <b>{refOf(statusTarget.delivery)}</b> from <b>{humanize(statusTarget.delivery.status)}</b> to <b>{humanize(statusTarget.status)}</b>. The customer and rider are notified.</>}
+          description={<>
+            Override <b>{refOf(statusTarget.delivery)}</b> from <b>{humanize(statusTarget.delivery.status)}</b> to <b>{humanize(statusTarget.status)}</b>. The customer and rider are notified.
+            {['delivered', 'completed', 'failed'].includes(statusTarget.status) && ' The rider is freed for new jobs.'}
+            {statusTarget.status === 'delivered' && statusTarget.delivery.payment?.method === 'cash' && " Riderr's commission on this cash job is recorded."}
+          </>}
           confirmLabel="Update status"
-          tone={statusTarget.status === 'cancelled' ? 'danger' : 'primary'}
-          required={statusTarget.status === 'cancelled'}
-          placeholder={statusTarget.status === 'cancelled' ? 'Why is this order being cancelled?' : 'Optional note'}
+          placeholder="e.g. Customer confirmed by phone"
           loading={busy}
           onClose={() => setStatusTarget(null)}
           onConfirm={(reason) => run(
-            () => api.updateDeliveryStatus(statusTarget.delivery._id, statusTarget.status, reason || 'Admin override'),
+            () => api.updateDeliveryStatus(statusTarget.delivery._id, statusTarget.status, reason),
             `Delivery marked ${humanize(statusTarget.status)}`,
             () => setStatusTarget(null),
           )}
+        />
+      )}
+
+      {cancelTarget && (
+        <ReasonModal
+          title={`Cancel ${refOf(cancelTarget)}`}
+          description={<>
+            Frees the rider, notifies everyone and queues the customer&apos;s refund (see Refunds).
+            {cancelTarget.status === 'picked_up' ? ' A 20% cancellation fee applies after pickup.' : hasDriver(cancelTarget) ? ' A 10% cancellation fee applies once a rider is assigned.' : ''}
+          </>}
+          placeholder="e.g. Customer requested by phone"
+          confirmLabel="Cancel delivery"
+          loading={busy}
+          onClose={() => setCancelTarget(null)}
+          onConfirm={(reason) => run(() => api.cancelDelivery(cancelTarget._id, reason), 'Delivery cancelled; refund queued if it was paid', () => setCancelTarget(null))}
         />
       )}
 
@@ -252,7 +280,7 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
           title="Delete delivery"
           name={refOf(deleteTarget)}
           softLabel="Cancel & hide"
-          softDesc="Sets status to cancelled and hides it. Customer and rider are notified."
+          softDesc="Marks it cancelled and hides it. If a rider is on it or it's paid, cancel it first instead."
           hardDesc="Removes the delivery record. Customer and rider are still notified."
           requireReason
           loading={busy}
@@ -264,15 +292,23 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
   );
 }
 
-function DeliveryDetail({ data, busy, onClose, onAssign, onStatus }: {
-  data: any; busy: boolean; onClose: () => void; onAssign: (deliveryId: string, driverId: string) => void; onStatus: (d: any, status: string) => void;
+function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
+  data: any; busy: boolean; onClose: () => void; onAssign: (deliveryId: string, driverId: string, reassign: boolean) => void;
+  onStatus: (d: any, status: string) => void; onCancel: (d: any) => void;
 }) {
   const d = data.delivery;
   const [drivers, setDrivers] = useState<any[]>([]);
   const [driverSearch, setDriverSearch] = useState('');
   const debounced = useDebounced(driverSearch, 300);
   const [loadingDrivers, setLoadingDrivers] = useState(false);
-  const canAssign = d && !hasDriver(d) && !isClosed(d);
+  // The reassign panel is open for one rider; once the delivery moves to someone else it closes by itself.
+  const riderKey = String(d?.driverId?._id ?? d?.driverId ?? '');
+  const [reassignOpenFor, setReassignOpenFor] = useState<string | null>(null);
+  const reassignOpen = reassignOpenFor === riderKey;
+  const setReassignOpen = (open: boolean) => setReassignOpenFor(open ? riderKey : null);
+  // Only `created` or `assigned` deliveries can be (re)assigned; moving to another rider only works before pickup.
+  const isReassign = d?.status === 'assigned' && hasDriver(d);
+  const canAssign = d && ((d.status === 'created' && !hasDriver(d)) || (isReassign && reassignOpen));
 
   useEffect(() => {
     if (!canAssign) return;
@@ -289,6 +325,10 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus }: {
   const chat: any[] = data.chatMessages ?? [];
   const calls: any[] = data.voiceCalls ?? [];
   const rejected: any[] = d.rejectedByDrivers ?? [];
+  const ranking: any[] = d.dispatch?.lastRanking ?? [];
+  const riderCancels: any[] = d.driverCancellations ?? [];
+  const currentDriverId = d.driverId?._id ?? d.driverId;
+  const settable = d.status === 'cancelled' ? [] : ADMIN_SETTABLE.filter(s => s !== d.status && (hasDriver(d) || !NEEDS_RIDER.includes(s)));
   const cur = d.fare?.currency;
 
   const timeline: [string, any][] = ([
@@ -302,21 +342,32 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus }: {
       subtitle={<span className="flex flex-wrap gap-1.5 mt-1"><Badge status={d.status} />{d.source === 'partner_api' && <Badge tone="cyan">Partner API</Badge>}{d.isDeleted && <Badge tone="red">Deleted</Badge>}</span>}
       size="xl"
       onClose={onClose}
-      footer={!isClosed(d) && (
+      footer={(settable.length > 0 || CANCELLABLE.includes(d.status)) && (
         <div className="flex flex-wrap gap-2">
-          <span className="text-xs text-gray-500 self-center mr-auto w-full sm:w-auto">Force status:</span>
-          {ADMIN_SETTABLE.filter(s => s !== d.status && s !== 'cancelled').map(s => (
+          {settable.length > 0 && <span className="text-xs text-gray-500 self-center mr-auto w-full sm:w-auto">Fix status:</span>}
+          {settable.map(s => (
             <button key={s} onClick={() => onStatus(d, s)} disabled={busy} className={`${s === 'delivered' ? btnSuccess : btnSecondary} !py-2`}>
               {s === 'delivered' && <CheckCircle className="w-4 h-4" />} {humanize(s)}
             </button>
           ))}
-          <button onClick={() => onStatus(d, 'cancelled')} disabled={busy} className={`${btnDanger} !py-2`}><XCircle className="w-4 h-4" /> Cancel order</button>
+          {CANCELLABLE.includes(d.status) && (
+            <button onClick={() => onCancel(d)} disabled={busy} className={`${btnDanger} !py-2`}><XCircle className="w-4 h-4" /> Cancel delivery</button>
+          )}
         </div>
       )}
     >
+      {isReassign && !reassignOpen && (
+        <div className="mb-5 flex items-center justify-between gap-3 p-3 rounded-2xl bg-gray-50 ring-1 ring-gray-200">
+          <p className="text-sm text-gray-700">Rider hasn&apos;t picked it up yet. You can move it to another rider.</p>
+          <button onClick={() => setReassignOpen(true)} className={`${btnSecondary} !py-2 flex-shrink-0`}><UserPlus className="w-4 h-4" /> Reassign</button>
+        </div>
+      )}
       {canAssign && (
         <div className="mb-5 p-4 rounded-2xl bg-amber-50 ring-1 ring-amber-600/20">
-          <p className="font-semibold text-amber-900 flex items-center gap-2 mb-3"><UserPlus className="w-4 h-4" /> No rider yet — assign one</p>
+          <p className="font-semibold text-amber-900 flex items-center gap-2 mb-3">
+            <UserPlus className="w-4 h-4" />
+            {isReassign ? `Move to another rider (${driverName(d)} is freed and told)` : 'No rider yet: assign one'}
+          </p>
           <input value={driverSearch} onChange={(e) => setDriverSearch(e.target.value)} placeholder="Search rider by name, phone or plate…" className={`${inputCls} bg-white mb-2`} />
           {loadingDrivers ? <div className="py-4 text-center text-sm text-gray-500">Loading riders…</div> : drivers.length === 0 ? (
             <p className="text-xs text-gray-600 bg-white rounded-xl px-4 py-3">No riders found{d.companyId ? ' for this company' : ''}. Try a different search.</p>
@@ -324,7 +375,7 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus }: {
             <ul className="space-y-2 max-h-64 overflow-y-auto">
               {drivers.map((r) => {
                 const st = DRIVER_STATUS[r.status] ?? { label: humanize(r.status), tone: 'gray' };
-                const blocked = r.status === 'suspended' || r.hasActiveDelivery;
+                const blocked = r.status === 'suspended' || r.hasActiveDelivery || r._id === currentDriverId;
                 return (
                   <li key={r._id} className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white ring-1 ring-gray-200 rounded-xl">
                     <div className="min-w-0">
@@ -335,7 +386,7 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus }: {
                       <p className="text-xs text-gray-500 truncate">{r.phone} · {humanize(r.vehicleType)} · {r.plateNumber ?? '—'} · {r.company ?? 'Independent'}</p>
                     </div>
                     <button
-                      onClick={() => onAssign(d._id, r._id)}
+                      onClick={() => onAssign(d._id, r._id, isReassign)}
                       disabled={busy || blocked}
                       title={blocked ? 'Rider is suspended or already on a delivery' : undefined}
                       className="px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-xs font-semibold disabled:opacity-40 flex-shrink-0"
@@ -402,7 +453,8 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus }: {
           ['Amount', p ? money(p.amount) : '—'],
           ['Platform fee', p ? money(p.platformFee) : '—'],
           ['Company share', p ? money(p.companyAmount) : '—'],
-          ['Reference', <span key="r" className="font-mono text-xs break-all">{p?.paystackReference ?? d.payment?.reference ?? '—'}</span>],
+          ['Reference', <span key="r" className="font-mono text-xs break-all">{p?.transactionReference ?? p?.paystackReference ?? d.payment?.reference ?? '—'}</span>],
+          ['Payout to rider', humanize(p?.metadata?.payoutStatus ?? (p ? 'not paid out yet' : undefined))],
           ['Paid at', fmtDateTime(p?.paidAt ?? d.payment?.paidAt)],
         ]} />
       </Section>
@@ -430,6 +482,46 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus }: {
         <Section title="Customer rating">
           <p className="flex items-center gap-1 text-sm font-semibold"><Star className="w-4 h-4 fill-amber-400 text-amber-400" /> {d.rating ?? '—'} / 5</p>
           {d.review && <p className="text-sm text-gray-600 mt-1 italic">“{d.review}”</p>}
+        </Section>
+      )}
+
+      {(ranking.length > 0 || riderCancels.length > 0 || d.redispatchCount > 0) && (
+        <Section title="Dispatch" action={d.redispatchCount > 0 ? <Badge tone="orange">Sent out again {d.redispatchCount}×</Badge> : undefined}>
+          {ranking.length > 0 && (
+            <div className="overflow-x-auto -mx-1 mb-3">
+              <p className="text-xs text-gray-500 mb-1 px-1">Riders it was last offered to, best first</p>
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-xs text-gray-500">
+                  <th className="px-1 py-1.5">Rider</th><th className="px-1 py-1.5 text-right">Score</th><th className="px-1 py-1.5 text-right">Distance</th><th className="px-1 py-1.5 text-right">Rating</th><th className="px-1 py-1.5 text-right">Reliability</th>
+                </tr></thead>
+                <tbody className="divide-y divide-gray-100">
+                  {ranking.map((r: any, i: number) => (
+                    <tr key={i}>
+                      <td className="px-1 py-1.5">{r.name ?? <span className="font-mono text-xs">{String(r.driverId?._id ?? r.driverId ?? '').slice(-8)}</span>}</td>
+                      <td className="px-1 py-1.5 text-right tabular-nums">{r.score != null ? Number(r.score).toFixed(2) : '—'}</td>
+                      <td className="px-1 py-1.5 text-right tabular-nums">{r.distanceKm != null ? `${Number(r.distanceKm).toFixed(1)} km` : r.distance != null ? `${Number(r.distance).toFixed(1)} km` : '—'}</td>
+                      <td className="px-1 py-1.5 text-right tabular-nums">{r.rating != null ? Number(r.rating).toFixed(1) : '—'}</td>
+                      <td className="px-1 py-1.5 text-right tabular-nums">{r.reliability != null ? (r.reliability <= 1 ? `${Math.round(r.reliability * 100)}%` : r.reliability) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {riderCancels.length > 0 && (
+            <>
+              <p className="text-xs text-gray-500 mb-1">Accepted, then cancelled</p>
+              <ul className="text-sm divide-y divide-gray-100">
+                {riderCancels.map((c: any, i: number) => (
+                  <li key={i} className="py-1.5 flex justify-between gap-2">
+                    <span className="font-mono text-xs text-gray-600">{String(c.driverId?._id ?? c.driverId ?? '').slice(-8)}</span>
+                    <span className="text-gray-600 truncate">{c.reason ?? 'No reason'}</span>
+                    <span className="text-xs text-gray-400 flex-shrink-0">{fmtDateTime(c.cancelledAt ?? c.at)}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </Section>
       )}
 

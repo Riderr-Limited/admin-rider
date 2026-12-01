@@ -51,6 +51,11 @@ export const STATUS_TONE: Record<string, string> = {
   arrived: 'indigo', picked_up: 'indigo', ongoing: 'blue', in_progress: 'blue', at_pickup: 'indigo',
   out_for_delivery: 'blue', rescue_requested: 'orange',
   suspended: 'red', rejected: 'red', failed: 'red', cancelled: 'red', refunded: 'orange', rejected_return: 'red',
+  // KYC
+  pending_review: 'amber', manual_review: 'amber', passed: 'green', not_started: 'gray', locked: 'red',
+  // money
+  paid: 'green', owed: 'red', withdrawing: 'amber', available: 'blue', refund_pending: 'orange',
+  partially_recovered: 'amber',
 };
 
 const TONES: Record<string, string> = {

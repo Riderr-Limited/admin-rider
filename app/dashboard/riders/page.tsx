@@ -2,10 +2,11 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import {
-  Bike, Star, CheckCircle, XCircle, Trash2, Eye, Pencil, Power, Download, FileText, ExternalLink, Phone, Building2,
+  Bike, Star, CheckCircle, XCircle, Trash2, Eye, Pencil, Power, Download, FileText, ExternalLink, Phone, Building2, ShieldCheck, Coins,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import DeleteModal from '../DeleteModal';
+import { CommissionDetail } from '../CommissionDetail';
 import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import {
@@ -19,13 +20,16 @@ const riderName = (d: any): string => d.userId?.name ?? d.name ?? 'Unnamed rider
 const riderPhone = (d: any): string => d.userId?.phone ?? d.phone ?? '—';
 const ratingOf = (d: any): number => Number(d.rating?.average ?? d.rating ?? 0);
 
-// The approve endpoint writes isVerified/verificationStatus, while matching reads approvalStatus —
-// show whichever signal exists so admins see the real state.
+// Dispatch and assignment read approvalStatus; older records may only have verificationStatus/isVerified.
 function approvalOf(d: any): 'approved' | 'rejected' | 'pending' {
-  if (d.verificationStatus === 'rejected' || d.approvalStatus === 'rejected') return 'rejected';
-  if (d.isVerified || d.verificationStatus === 'approved' || d.approvalStatus === 'approved') return 'approved';
+  if (d.approvalStatus === 'approved' || d.approvalStatus === 'rejected') return d.approvalStatus;
+  if (d.verificationStatus === 'rejected') return 'rejected';
+  if (d.verificationStatus === 'approved' || d.isVerified) return 'approved';
   return 'pending';
 }
+
+// Individual riders are approved through KYC (Rider verification page), not the approve endpoint.
+const isIndividual = (d: any) => d.onboardingType === 'individual' || (!d.onboardingType && !d.companyId);
 
 function presence(d: any) {
   if (!d.isActive) return { label: 'Deactivated', tone: 'red' };
@@ -36,7 +40,7 @@ function presence(d: any) {
   return { label: 'Offline', tone: 'gray' };
 }
 
-export default function Riders() {
+export default function Riders({ onNavigate }: { onNavigate?: (page: string) => void } = {}) {
   const [drivers, setDrivers] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -59,6 +63,7 @@ export default function Riders() {
   const [deactivateTarget, setDeactivateTarget] = useState<any | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [commissionTarget, setCommissionTarget] = useState<any | null>(null);
 
   const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 4000); };
 
@@ -179,6 +184,7 @@ export default function Riders() {
                     <span className="capitalize">{d.vehicleType ?? '—'}{d.plateNumber ? ` · ${d.plateNumber}` : ''}</span>
                     <span className="flex items-center gap-1"><Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />{ratingOf(d).toFixed(1)} <span className="text-gray-400">({d.rating?.totalRatings ?? 0})</span></span>
                     <Badge status={appr} />
+                    <Badge tone={isIndividual(d) ? 'cyan' : 'violet'}>{isIndividual(d) ? 'Individual' : 'Company'}</Badge>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2 mt-3">
@@ -188,7 +194,9 @@ export default function Riders() {
                   </div>
 
                   <div className="flex items-center gap-2 mt-4 pt-3 border-t border-gray-100">
-                    {appr !== 'approved' ? (
+                    {appr !== 'approved' && isIndividual(d) ? (
+                      <button onClick={() => onNavigate?.('kyc')} className={`${btnSecondary} flex-1 !py-2 !text-teal-700`}><ShieldCheck className="w-4 h-4" /> Verify in KYC</button>
+                    ) : appr !== 'approved' ? (
                       <>
                         <button onClick={() => approve(d)} disabled={busy} className={`${btnSuccess} flex-1 !py-2`}><CheckCircle className="w-4 h-4" /> Approve</button>
                         {appr !== 'rejected' && <button onClick={() => setRejectTarget(d)} disabled={busy} className={`${btnSecondary} flex-1 !py-2 !text-red-600`}><XCircle className="w-4 h-4" /> Reject</button>}
@@ -221,6 +229,16 @@ export default function Riders() {
           onEdit={(d) => setEditTarget(d)}
           onApprove={(d) => approve(d)}
           onReject={(d) => setRejectTarget(d)}
+          onKyc={() => onNavigate?.('kyc')}
+          onCommission={(d) => setCommissionTarget(d)}
+        />
+      )}
+
+      {commissionTarget && (
+        <CommissionDetail
+          rider={{ driverId: commissionTarget._id, name: riderName(commissionTarget) }}
+          onClose={() => setCommissionTarget(null)}
+          onSettled={(msg) => flash('green', msg)}
         />
       )}
 
@@ -279,8 +297,9 @@ export default function Riders() {
   );
 }
 
-function RiderDetail({ data, busy, onClose, onEdit, onApprove, onReject }: {
+function RiderDetail({ data, busy, onClose, onEdit, onApprove, onReject, onKyc, onCommission }: {
   data: any; busy: boolean; onClose: () => void; onEdit: (d: any) => void; onApprove: (d: any) => void; onReject: (d: any) => void;
+  onKyc: () => void; onCommission: (d: any) => void;
 }) {
   const d = data.driver;
   if (!d) return <Modal title="Loading…" onClose={onClose} size="lg"><LoadingBlock /></Modal>;
@@ -297,8 +316,15 @@ function RiderDetail({ data, busy, onClose, onEdit, onApprove, onReject }: {
       onClose={onClose}
       footer={
         <div className="flex flex-col sm:flex-row gap-2">
-          {appr !== 'approved' && <button onClick={() => onApprove(d)} disabled={busy} className={btnSuccess}><CheckCircle className="w-4 h-4" /> Approve</button>}
-          {appr === 'pending' && <button onClick={() => onReject(d)} disabled={busy} className={`${btnSecondary} !text-red-600`}><XCircle className="w-4 h-4" /> Reject</button>}
+          {isIndividual(d) ? (
+            appr !== 'approved' && <button onClick={onKyc} className={`${btnSecondary} !text-teal-700`}><ShieldCheck className="w-4 h-4" /> Verify in KYC</button>
+          ) : (
+            <>
+              {appr !== 'approved' && <button onClick={() => onApprove(d)} disabled={busy} className={btnSuccess}><CheckCircle className="w-4 h-4" /> Approve</button>}
+              {appr === 'pending' && <button onClick={() => onReject(d)} disabled={busy} className={`${btnSecondary} !text-red-600`}><XCircle className="w-4 h-4" /> Reject</button>}
+            </>
+          )}
+          <button onClick={() => onCommission(d)} className={btnSecondary}><Coins className="w-4 h-4" /> Commission owed</button>
           <button onClick={() => onEdit(d)} className={`${btnPrimary} sm:ml-auto`}><Pencil className="w-4 h-4" /> Edit rider</button>
         </div>
       }

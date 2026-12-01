@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import {
   Package, Users, Building2, LayoutDashboard, User, LogOut, Bell, DollarSign, MessageSquare,
-  Handshake, Bike, Car, ShoppingBag, LifeBuoy, Mail, Menu, X,
+  Handshake, Bike, Car, ShoppingBag, LifeBuoy, Mail, Menu, X, ShieldCheck, RotateCcw, Send, Coins, Gift,
 } from 'lucide-react';
 import Overview from './OverviewTab';
 import UsersPage from './users/page';
@@ -21,12 +21,19 @@ import Notifications from './notifications/page';
 import Partners from './partners/page';
 import Profile from './ProfileTab';
 import Chat from './chat/page';
+import Kyc from './kyc/page';
+import Refunds from './refunds/page';
+import Payouts from './payouts/page';
+import Commissions from './commissions/page';
+import Bonuses from './bonuses/page';
 import { api } from '@/lib/api';
+import { fetchQueueCounts, type QueueCounts } from './workQueue';
 import { initial } from './ui';
 
 type PageType =
   | 'overview' | 'users' | 'riders' | 'deliveries' | 'rides' | 'orders' | 'companies' | 'partners'
-  | 'payments' | 'support' | 'contact' | 'notifications' | 'profile' | 'chat';
+  | 'payments' | 'support' | 'contact' | 'notifications' | 'profile' | 'chat'
+  | 'kyc' | 'refunds' | 'payouts' | 'commissions' | 'bonuses';
 
 type NavItem = { id: PageType; name: string; icon: React.ElementType };
 
@@ -44,12 +51,22 @@ const navGroups: { label: string; items: NavItem[] }[] = [
     label: 'People',
     items: [
       { id: 'users', name: 'Users', icon: Users },
+      { id: 'kyc', name: 'Rider verification', icon: ShieldCheck },
       { id: 'riders', name: 'Riders', icon: Bike },
       { id: 'companies', name: 'Companies', icon: Building2 },
       { id: 'partners', name: 'API Partners', icon: Handshake },
     ],
   },
-  { label: 'Finance', items: [{ id: 'payments', name: 'Payments', icon: DollarSign }] },
+  {
+    label: 'Finance',
+    items: [
+      { id: 'payments', name: 'Payments', icon: DollarSign },
+      { id: 'refunds', name: 'Refunds', icon: RotateCcw },
+      { id: 'payouts', name: 'Rider payouts', icon: Send },
+      { id: 'commissions', name: 'Commission owed', icon: Coins },
+      { id: 'bonuses', name: 'Rider bonuses', icon: Gift },
+    ],
+  },
   {
     label: 'Communication',
     items: [
@@ -77,6 +94,8 @@ export default function RiderrDashboard() {
   const [notifUnread, setNotifUnread] = useState(0);
   const [deepLinkDeliveryId, setDeepLinkDeliveryId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [queue, setQueue] = useState<QueueCounts>({});
+  const [deliveriesStatus, setDeliveriesStatus] = useState<string | null>(null);
 
   // Keep the active tab in the URL hash so a refresh or back button returns to the same page.
   const setCurrentPage = useCallback((p: PageType) => {
@@ -101,6 +120,7 @@ export default function RiderrDashboard() {
     api.getUnreadNotificationCount()
       .then((res: any) => setNotifUnread(res.data?.count ?? res.data?.unreadCount ?? 0))
       .catch(() => {});
+    fetchQueueCounts().then(setQueue).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -137,7 +157,20 @@ export default function RiderrDashboard() {
     router.replace('/login');
   };
 
-  const badgeFor = (id: PageType) => (id === 'chat' ? chatUnread : id === 'notifications' ? notifUnread : 0);
+  const badgeFor = (id: PageType): number => ({
+    chat: chatUnread,
+    notifications: notifUnread,
+    kyc: queue.kyc ?? 0,
+    refunds: queue.refunds ?? 0,
+    payouts: queue.payouts ?? 0,
+    support: queue.support ?? 0,
+  } as Partial<Record<PageType, number>>)[id] ?? 0;
+
+  // From the work queue: open the page, pre-filtered where it helps.
+  const openQueue = (page: string) => {
+    if (page === 'deliveries') setDeliveriesStatus('created');
+    setCurrentPage(page as PageType);
+  };
   const currentName = navGroups.flatMap(g => g.items).find(i => i.id === currentPage)?.name ?? 'Profile';
 
   const sidebar = (
@@ -256,12 +289,19 @@ export default function RiderrDashboard() {
         </header>
 
         <main className={`flex-1 bg-gray-50 ${currentPage === 'chat' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
-          {currentPage === 'overview' && <Overview onNavigate={(p) => setCurrentPage(p as PageType)} />}
+          {currentPage === 'overview' && <Overview onNavigate={openQueue} queue={queue} />}
           {currentPage === 'users' && <UsersPage />}
-          {currentPage === 'riders' && <Riders />}
+          {currentPage === 'riders' && <Riders onNavigate={(p) => setCurrentPage(p as PageType)} />}
+          {currentPage === 'kyc' && <Kyc onChange={refreshBadges} />}
+          {currentPage === 'refunds' && <Refunds onChange={refreshBadges} />}
+          {currentPage === 'payouts' && <Payouts onChange={refreshBadges} />}
+          {currentPage === 'commissions' && <Commissions onChange={refreshBadges} />}
+          {currentPage === 'bonuses' && <Bonuses />}
           {currentPage === 'deliveries' && (
             <Deliveries
               initialDeliveryId={deepLinkDeliveryId}
+              initialStatus={deliveriesStatus}
+              onConsumeInitialStatus={() => setDeliveriesStatus(null)}
               onConsumeInitialDeliveryId={() => setDeepLinkDeliveryId(null)}
             />
           )}

@@ -10,7 +10,7 @@ import {
   selectCls, inputCls, btnSecondary, btnDanger, iconBtn, fmtDate, fmtDateTime, money, humanize, downloadCsv,
 } from '../ui';
 
-const refOf = (p: any) => p.paystackReference ?? p.gatewayReference ?? p._id?.slice(-10);
+const refOf = (p: any) => p.transactionReference ?? p.paystackReference ?? p.gatewayReference ?? p._id?.slice(-10);
 const refundStatusOf = (p: any) => p.refundStatus ?? (p.refund?.status && p.refund.status !== 'none' ? p.refund.status : null);
 
 export default function Payments() {
@@ -72,7 +72,8 @@ export default function Payments() {
     } catch (e: any) { flash('red', e.message); } finally { setExporting(false); }
   };
 
-  const canRefund = (p: any) => p.status === 'successful' && !refundStatusOf(p);
+  // A payment already paid out to a rider can't be refunded here: recover the money from the rider or company first.
+  const canRefund = (p: any) => p.status === 'successful' && !refundStatusOf(p) && p.metadata?.payoutStatus !== 'paid';
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-[1600px] mx-auto">
@@ -141,7 +142,7 @@ export default function Payments() {
                       <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{humanize(p.paymentMethod)}</td>
                       <td className="px-4 py-3 font-semibold tabular-nums whitespace-nowrap">{money(p.amount)}</td>
                       <td className="px-4 py-3 text-gray-600 tabular-nums whitespace-nowrap">{money(p.platformFee)}</td>
-                      <td className="px-4 py-3"><div className="flex flex-wrap gap-1"><Badge status={p.status} />{refundStatusOf(p) && <Badge tone="orange">Refund {humanize(refundStatusOf(p))}</Badge>}</div></td>
+                      <td className="px-4 py-3"><div className="flex flex-wrap gap-1"><Badge status={p.status} />{refundStatusOf(p) && <Badge tone="orange">Refund {humanize(refundStatusOf(p))}</Badge>}{p.metadata?.payoutStatus && <Badge status={p.metadata.payoutStatus}>Payout {humanize(p.metadata.payoutStatus)}</Badge>}</div></td>
                       <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{fmtDate(p.createdAt)}</td>
                       <td className="px-4 py-3">
                         <div className="flex gap-0.5">
@@ -214,7 +215,7 @@ export default function Payments() {
               ['Split type', humanize(selected.escrowDetails?.splitType)],
               ['Platform %', selected.escrowDetails?.platformPercentage != null ? `${selected.escrowDetails.platformPercentage}%` : '—'],
               ['Settled to company', selected.escrowDetails?.settledToCompany ? `Yes, ${fmtDate(selected.escrowDetails.settlementDate)}` : 'No'],
-              ['Transfer ID', selected.escrowDetails?.paystackTransferId ?? '—'],
+              ['Payout to rider', humanize(selected.metadata?.payoutStatus ?? 'not paid out yet')],
             ]} />
           </Section>
           {(refundStatusOf(selected) || selected.failureReason || selected.errorMessage) && (
@@ -243,7 +244,7 @@ export default function Payments() {
         <RefundModal
           payment={refundTarget}
           onClose={() => setRefundTarget(null)}
-          onDone={() => { setRefundTarget(null); flash('green', 'Refund recorded and customer notified. Remember to send the money via Paystack.'); fetchPayments(); }}
+          onDone={() => { setRefundTarget(null); flash('green', 'Refund recorded and customer notified. Make sure the money was sent back through Flutterwave.'); fetchPayments(); }}
         />
       )}
     </div>
@@ -253,6 +254,7 @@ export default function Payments() {
 function RefundModal({ payment, onClose, onDone }: { payment: any; onClose: () => void; onDone: () => void }) {
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const [reference, setReference] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -260,7 +262,7 @@ function RefundModal({ payment, onClose, onDone }: { payment: any; onClose: () =
     setBusy(true);
     setError('');
     try {
-      await api.issueRefund(payment._id, reason.trim(), amount ? Number(amount) : undefined);
+      await api.issueRefund(payment._id, reason.trim(), amount ? Number(amount) : undefined, reference.trim() || undefined);
       onDone();
     } catch (e: any) {
       setError(e.message);
@@ -289,10 +291,13 @@ function RefundModal({ payment, onClose, onDone }: { payment: any; onClose: () =
         </div>
         <div className="flex items-start gap-2 bg-amber-50 ring-1 ring-amber-200 rounded-xl px-3 py-2.5 text-xs text-amber-800">
           <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-          This only records the refund and notifies the customer. It does not send money back — issue the actual refund from the Paystack dashboard.
+          This only records the refund and notifies the customer. It does not send money back: refund the card in the Flutterwave dashboard (or by bank transfer) first. Pending refunds are easier to handle from the Refunds page.
         </div>
         <Field label="Amount" hint="Leave blank to refund the full amount">
           <input type="number" min={1} max={payment.amount} value={amount} onChange={e => setAmount(e.target.value)} placeholder={String(payment.amount)} className={inputCls} />
+        </Field>
+        <Field label="Refund reference" hint="The Flutterwave refund ID or bank transfer reference">
+          <input value={reference} onChange={e => setReference(e.target.value)} placeholder="e.g. FLW-REFUND-889" className={inputCls} />
         </Field>
         <Field label="Reason *">
           <textarea value={reason} onChange={e => setReason(e.target.value)} rows={3} placeholder="e.g. Item not delivered" className={`${inputCls} resize-none`} />

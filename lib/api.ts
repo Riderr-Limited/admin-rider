@@ -17,12 +17,31 @@ function qs(params?: Record<string, string | number | boolean | undefined | null
   return s ? `?${s}` : '';
 }
 
-async function parseError(res: Response) {
-  const err = await res.json().catch(() => ({ message: res.statusText }));
-  return new Error(err.message || res.statusText);
+// Errors carry the backend's `code` (e.g. ALREADY_ASSIGNED, PAYOUT_IN_PROGRESS) and any extra fields
+// (requiresAction, validStatuses) so pages can react to specific failures.
+export type ApiError = Error & { code?: string; status?: number; body?: any };
+
+async function parseError(res: Response): Promise<ApiError> {
+  const body = await res.json().catch(() => ({ message: res.statusText }));
+  const err = new Error(body.message || res.statusText) as ApiError;
+  err.code = body.code;
+  err.status = res.status;
+  err.body = body;
+  return err;
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const res = await rawRequest(path, options);
+  return res.json();
+}
+
+// Authenticated fetch for binary responses (e.g. the KYC selfie). Returns a Blob.
+async function requestBlob(path: string): Promise<Blob> {
+  const res = await rawRequest(path, { headers: {} });
+  return res.blob();
+}
+
+async function rawRequest(path: string, options: RequestInit = {}): Promise<Response> {
   const token = getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,
@@ -54,7 +73,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
           },
         });
         if (!retryRes.ok) throw await parseError(retryRes);
-        return retryRes.json();
+        return retryRes;
       }
     }
     localStorage.removeItem('accessToken');
@@ -66,7 +85,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   if (!res.ok) throw await parseError(res);
 
-  return res.json();
+  return res;
 }
 
 type Params = Record<string, string | number | boolean | undefined | null>;
@@ -125,15 +144,20 @@ export const api = {
   getDeliveryById: (id: string) => request<any>(`/admin/deliveries/${id}`),
   updateDeliveryStatus: (id: string, status: string, reason?: string) =>
     request<any>(`/admin/deliveries/${id}/status`, json('PUT', { status, reason })),
-  assignDriver: (deliveryId: string, driverId: string) =>
-    request<any>(`/admin/deliveries/${deliveryId}/assign-driver`, json('PUT', { driverId })),
+  // reassign: true moves an `assigned` delivery to another rider (only before pickup).
+  assignDriver: (deliveryId: string, driverId: string, reassign = false) =>
+    request<any>(`/admin/deliveries/${deliveryId}/assign-driver`, json('PUT', { driverId, reassign })),
+  // Cancelling is not done via the status endpoint: this route frees the rider and queues the refund.
+  cancelDelivery: (id: string, reason: string) =>
+    request<any>(`/deliveries/${id}/cancel`, json('POST', { reason })),
   deleteDelivery: (id: string, permanent = false, reason?: string) =>
     request<any>(`/admin/deliveries/${id}`, json('DELETE', { permanent, ...(reason ? { reason } : {}) })),
 
   // Rides (admin list lives under /rides, not /admin)
   getRides: (params?: Params) => request<any>(`/rides/admin/all${qs(params)}`),
   getRideById: (id: string) => request<any>(`/rides/${id}`),
-  assignRide: (id: string, driverId: string) => request<any>(`/rides/${id}/assign`, json('POST', { driverId })),
+  assignRide: (id: string, driverId: string, companyId?: string) =>
+    request<any>(`/rides/${id}/assign`, json('POST', { driverId, ...(companyId ? { companyId } : {}) })),
 
   // Pay-on-Delivery orders (admin sees every order)
   getPODs: (params?: Params) => request<any>(`/pod${qs(params)}`),
@@ -157,8 +181,48 @@ export const api = {
   // Payments
   getPayments: (params?: Params) => request<any>(`/admin/payments${qs(params)}`),
   getPaymentById: (id: string) => request<any>(`/admin/payments/${id}`),
-  issueRefund: (id: string, reason: string, amount?: number) =>
-    request<any>(`/admin/payments/${id}/refund`, json('POST', { reason, ...(amount ? { amount } : {}) })),
+  issueRefund: (id: string, reason: string, amount?: number, reference?: string) =>
+    request<any>(`/admin/payments/${id}/refund`, json('POST', { reason, ...(amount ? { amount } : {}), ...(reference ? { reference } : {}) })),
+
+  // Refund queue — Riderr never moves the money: refund in Flutterwave first, then record it here.
+  getRefunds: (params?: Params) => request<any>(`/admin/refunds${qs(params)}`),
+  completeRefund: (paymentId: string, reference: string, note?: string) =>
+    request<any>(`/admin/refunds/${paymentId}/complete`, json('POST', { reference, ...(note ? { note } : {}) })),
+
+  // Rider payouts (Flutterwave transfers of in-app earnings)
+  getPayouts: (params?: Params) => request<any>(`/admin/payouts${qs(params)}`),
+  retryPayout: (paymentId: string, confirmedNotSent = false) =>
+    request<any>(`/admin/payouts/${paymentId}/retry`, json('POST', confirmedNotSent ? { confirmedNotSent: true } : {})),
+
+  // Commission owed by riders on cash jobs
+  getCommissions: (params?: Params) => request<any>(`/admin/commissions${qs(params)}`),
+  getCommission: (driverId: string) => request<any>(`/admin/commissions/${driverId}`),
+  settleCommission: (driverId: string, amount: number, note: string) =>
+    request<any>(`/admin/commissions/${driverId}/settle`, json('POST', { amount, note })),
+
+  // Rider KYC (individual riders only)
+  getKycApplications: (params?: Params) => request<any>(`/admin/kyc${qs(params)}`),
+  getKyc: (driverId: string) => request<any>(`/admin/kyc/${driverId}`),
+  getKycSelfie: (driverId: string) => requestBlob(`/admin/kyc/${driverId}/selfie`),
+  decideKycCheck: (driverId: string, check: 'nin' | 'face', status: 'passed' | 'failed', note: string) =>
+    request<any>(`/admin/kyc/${driverId}/checks/${check}`, json('POST', { status, note })),
+  approveKyc: (driverId: string, note?: string) =>
+    request<any>(`/admin/kyc/${driverId}/approve`, json('POST', note ? { note } : {})),
+  rejectKyc: (driverId: string, reason: string) =>
+    request<any>(`/admin/kyc/${driverId}/reject`, json('POST', { reason })),
+  reopenKyc: (driverId: string, note: string) =>
+    request<any>(`/admin/kyc/${driverId}/reopen`, json('POST', { note })),
+
+  // Bonuses: challenges, peak pay, referrals
+  getIncentives: (params?: Params) => request<any>(`/admin/incentives${qs(params)}`),
+  getIncentive: (id: string) => request<any>(`/admin/incentives/${id}`),
+  createIncentive: (body: object) => request<any>('/admin/incentives', json('POST', body)),
+  updateIncentive: (id: string, body: object) => request<any>(`/admin/incentives/${id}`, json('PATCH', body)),
+  evaluateIncentives: () => request<any>('/admin/incentives/evaluate', json('POST')),
+  getRiderRewards: (params?: Params) => request<any>(`/admin/rider-rewards${qs(params)}`),
+  cancelRiderReward: (id: string, reason: string) =>
+    request<any>(`/admin/rider-rewards/${id}/cancel`, json('POST', { reason })),
+  getRiderWithdrawals: (params?: Params) => request<any>(`/admin/rider-withdrawals${qs(params)}`),
 
   // Support tickets — admin CRUD under /admin, the message thread under /v1/support
   getSupportTickets: (params?: Params) => request<any>(`/admin/support-tickets${qs(params)}`),

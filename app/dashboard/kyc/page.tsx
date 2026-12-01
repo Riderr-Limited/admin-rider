@@ -1,0 +1,344 @@
+'use client';
+
+import React, { useEffect, useState, useCallback } from 'react';
+import { ShieldCheck, Eye, CheckCircle, XCircle, RotateCcw, UserCheck, AlertTriangle, Phone } from 'lucide-react';
+import { api } from '@/lib/api';
+import PageHeader from '../PageHeader';
+import Pagination from '../Pagination';
+import {
+  Badge, Card, EmptyState, LoadingBlock, Modal, InfoGrid, Section, Notice, ReasonModal, Tabs,
+  btnSecondary, btnSuccess, btnDanger, fmtDate, fmtDateTime, humanize,
+} from '../ui';
+
+const STATUSES = [
+  { id: 'pending_review', label: 'Waiting for review' },
+  { id: 'in_progress', label: 'In progress' },
+  { id: 'approved', label: 'Approved' },
+  { id: 'rejected', label: 'Rejected' },
+  { id: 'not_started', label: 'Not started' },
+  { id: 'all', label: 'All' },
+];
+
+const pct = (v: unknown) => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '—');
+const nimcName = (n: any) => [n?.firstName, n?.middleName, n?.lastName].filter(Boolean).join(' ') || '—';
+
+type Action =
+  | { kind: 'check'; check: 'nin' | 'face'; status: 'passed' | 'failed' }
+  | { kind: 'approve' } | { kind: 'reject' } | { kind: 'reopen' };
+
+export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
+  const [status, setStatus] = useState('pending_review');
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [notice, setNotice] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 5000); };
+
+  const fetchList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.getKycApplications({ status, page, limit: 20 });
+      setItems(res.data?.items ?? []);
+      setTotal(res.data?.pagination?.total ?? 0);
+      setTotalPages(res.data?.pagination?.pages ?? 1);
+    } catch (e: any) {
+      flash('red', e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [status, page]);
+
+  useEffect(() => { fetchList(); }, [fetchList]);
+  useEffect(() => { setPage(1); }, [status]);
+
+  return (
+    <div className="p-4 sm:p-6 lg:p-8 max-w-[1600px] mx-auto">
+      <PageHeader
+        icon={ShieldCheck}
+        title="Rider verification"
+        subtitle="Review NIN, selfie and guarantor checks for individual riders"
+        gradient="from-teal-500 to-emerald-600"
+      />
+
+      {notice && <div className="mb-4"><Notice tone={notice.tone} onClose={() => setNotice(null)}>{notice.text}</Notice></div>}
+
+      <Tabs tabs={STATUSES} value={status} onChange={setStatus} />
+
+      {loading ? <LoadingBlock /> : items.length === 0 ? (
+        <EmptyState icon={ShieldCheck} text={status === 'pending_review' ? 'No riders are waiting for review' : 'No applications in this state'} />
+      ) : (
+        <>
+          <div className="space-y-3">
+            {items.map((a) => (
+              <Card key={a._id} className="p-4 sm:p-5">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="font-semibold text-gray-900">{a.userId?.name ?? 'Unnamed rider'}</p>
+                      <Badge status={a.kyc?.status} />
+                    </div>
+                    <p className="text-xs text-gray-500 truncate">
+                      {[a.userId?.phone, a.userId?.email].filter(Boolean).join(' · ')} · {humanize(a.vehicleType)} {a.plateNumber ?? ''}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 mt-2 text-xs">
+                      <CheckChip label="NIN" status={a.kyc?.nin?.status} />
+                      <CheckChip label="Selfie" status={a.kyc?.face?.status} />
+                      <CheckChip label="Guarantors" status={a.kyc?.guarantors?.status} />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 sm:flex-col sm:items-end">
+                    <span className="text-xs text-gray-500">{a.kyc?.submittedAt ? `Submitted ${fmtDateTime(a.kyc.submittedAt)}` : `Joined ${fmtDate(a.createdAt)}`}</span>
+                    <button onClick={() => setOpenId(a._id)} className={`${btnSecondary} !py-2 !text-blue-700`}><Eye className="w-4 h-4" /> Review</button>
+                  </div>
+                </div>
+              </Card>
+            ))}
+          </div>
+          <Pagination page={page} totalPages={totalPages} total={total} onChange={setPage} />
+        </>
+      )}
+
+      {openId && (
+        <KycReview
+          driverId={openId}
+          onClose={() => setOpenId(null)}
+          onDone={(text) => { flash('green', text); fetchList(); onChange?.(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function CheckChip({ label, status }: { label: string; status?: string }) {
+  return <Badge status={status ?? 'not_started'}>{label}: {humanize(status ?? 'not_started')}</Badge>;
+}
+
+function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: () => void; onDone: (msg: string) => void }) {
+  const [data, setData] = useState<any | null>(null);
+  const [error, setError] = useState('');
+  const [selfie, setSelfie] = useState<string | null>(null);
+  const [selfieError, setSelfieError] = useState(false);
+  const [action, setAction] = useState<Action | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.getKyc(driverId);
+      setData(res.data);
+    } catch (e: any) { setError(e.message); }
+  }, [driverId]);
+
+  useEffect(() => { load(); }, [load]);
+
+  // The selfie needs the auth header, so it can't go straight into <img src>.
+  useEffect(() => {
+    let url: string | null = null;
+    api.getKycSelfie(driverId)
+      .then(blob => { url = URL.createObjectURL(blob); setSelfie(url); })
+      .catch(() => setSelfieError(true));
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [driverId]);
+
+  const run = async (fn: () => Promise<any>, msg: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+      setAction(null);
+      onDone(msg);
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+      setAction(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!data) {
+    return (
+      <Modal title="Loading…" onClose={onClose} size="lg">
+        {error ? <Notice tone="red">{error}</Notice> : <LoadingBlock />}
+      </Modal>
+    );
+  }
+
+  const d = data.driver ?? {};
+  const k = data.kyc ?? {};
+  const guarantors: any[] = data.guarantors ?? [];
+  const history: any[] = k.history ?? [];
+  const name = d.user?.name ?? 'Rider';
+  const allPassed = k.nin?.status === 'passed' && k.face?.status === 'passed' && k.guarantors?.status === 'passed';
+  const decided = k.status === 'approved' || k.status === 'rejected';
+  const canReopen = k.status === 'rejected' || [k.nin?.status, k.face?.status].includes('locked') || [k.nin?.status, k.face?.status].includes('failed');
+
+  const checkButtons = (check: 'nin' | 'face', current?: string) => !decided && (
+    <div className="flex gap-1.5">
+      {current !== 'passed' && <button onClick={() => setAction({ kind: 'check', check, status: 'passed' })} className={`${btnSecondary} !py-1 !px-2.5 !text-xs !text-emerald-700`}><CheckCircle className="w-3.5 h-3.5" /> Pass</button>}
+      {current !== 'failed' && <button onClick={() => setAction({ kind: 'check', check, status: 'failed' })} className={`${btnSecondary} !py-1 !px-2.5 !text-xs !text-red-600`}><XCircle className="w-3.5 h-3.5" /> Fail</button>}
+    </div>
+  );
+
+  return (
+    <Modal
+      title={name}
+      subtitle={<span className="flex flex-wrap gap-1.5 mt-1"><Badge status={k.status} /><Badge tone="gray">{humanize(d.vehicleType)} {d.plateNumber ?? ''}</Badge></span>}
+      size="xl"
+      onClose={onClose}
+      footer={
+        <div className="flex flex-col sm:flex-row gap-2">
+          {canReopen && <button onClick={() => setAction({ kind: 'reopen' })} disabled={busy} className={btnSecondary}><RotateCcw className="w-4 h-4" /> Let rider try again</button>}
+          {!decided && (
+            <>
+              <button onClick={() => setAction({ kind: 'reject' })} disabled={busy} className={`${btnDanger} sm:ml-auto`}><XCircle className="w-4 h-4" /> Reject</button>
+              <button
+                onClick={() => setAction({ kind: 'approve' })}
+                disabled={busy || !allPassed}
+                title={allPassed ? undefined : 'NIN, selfie and guarantor checks must all pass first'}
+                className={btnSuccess}
+              ><UserCheck className="w-4 h-4" /> Approve rider</button>
+            </>
+          )}
+        </div>
+      }
+    >
+      {error && <div className="mb-4"><Notice tone="red" onClose={() => setError('')}>{error}</Notice></div>}
+      {!decided && !allPassed && (
+        <div className="mb-4"><Notice tone="amber">Approval unlocks once the NIN, selfie and guarantor checks have all passed.</Notice></div>
+      )}
+
+      <Section title="Rider">
+        <InfoGrid items={[
+          ['Account name', <b key="n">{name}</b>],
+          ['Phone', d.user?.phone ? <a key="p" href={`tel:${d.user.phone}`} className="text-blue-600 inline-flex items-center gap-1"><Phone className="w-3 h-3" />{d.user.phone}</a> : '—'],
+          ['Email', d.user?.email ?? '—'],
+          ['Vehicle', `${humanize(d.vehicleType)} · ${d.vehicleColor ?? ''} · ${d.plateNumber ?? '—'}`],
+          ['Signed up', fmtDate(d.createdAt)],
+          ['Submitted for review', fmtDateTime(k.submittedAt)],
+        ]} />
+      </Section>
+
+      <Section title="NIN check" action={<div className="flex items-center gap-2"><Badge status={k.nin?.status} />{checkButtons('nin', k.nin?.status)}</div>}>
+        <InfoGrid items={[
+          ['Name held by NIMC', <b key="nimc">{nimcName(k.nin?.providerName)}</b>],
+          ['Name on account', name],
+          ['Name match score', pct(k.nin?.nameMatchScore)],
+          ['NIN', k.nin?.last4 ? `•••• ${k.nin.last4}` : '—'],
+          ['Date of birth (NIMC)', k.nin?.dateOfBirth ?? '—'],
+          ['Attempts', k.nin?.attempts ?? 0],
+          ...(k.nin?.failureReason ? [['Failure reason', k.nin.failureReason] as [string, string]] : []),
+        ]} />
+      </Section>
+
+      <Section title="Selfie check" action={<div className="flex items-center gap-2"><Badge status={k.face?.status} />{checkButtons('face', k.face?.status)}</div>}>
+        <div className="flex flex-col sm:flex-row gap-4">
+          <div className="w-40 h-40 rounded-2xl bg-gray-100 ring-1 ring-gray-200 overflow-hidden flex items-center justify-center flex-shrink-0">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {selfie ? <img src={selfie} alt={`Selfie of ${name}`} className="w-full h-full object-cover" /> : (
+              <span className="text-xs text-gray-400 px-3 text-center">{selfieError ? 'No selfie available' : 'Loading selfie…'}</span>
+            )}
+          </div>
+          <div className="flex-1">
+            <InfoGrid items={[
+              ['Liveness score', pct(k.face?.livenessScore)],
+              ['Face match score', pct(k.face?.matchScore)],
+              ['Attempts', k.face?.attempts ?? 0],
+              ['Note', k.face?.failureReason ?? '—'],
+            ]} />
+          </div>
+        </div>
+      </Section>
+
+      <Section title={`Guarantors (${guarantors.length})`} action={<Badge status={k.guarantors?.status} />}>
+        {guarantors.length === 0 ? <p className="text-sm text-gray-400">No guarantors added</p> : (
+          <ul className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {guarantors.map((g) => (
+              <li key={g.id} className="p-3 rounded-xl ring-1 ring-gray-200 text-sm">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <p className="font-semibold text-gray-900">{g.name}</p>
+                  <Badge status={g.status} />
+                </div>
+                <p className="text-xs text-gray-600">{humanize(g.relationship)} · {g.occupation ?? '—'}</p>
+                <p className="text-xs text-gray-600"><a href={`tel:${g.phone}`} className="text-blue-600">{g.phone}</a>{g.ninLast4 ? ` · NIN •••• ${g.ninLast4}` : ''}</p>
+                <p className="text-xs text-gray-500 mt-1 break-words">{g.address ?? ''}</p>
+                <p className="text-[11px] text-gray-400 mt-1">
+                  {g.phoneVerifiedAt ? `Phone verified ${fmtDate(g.phoneVerifiedAt)}` : 'Phone not verified'}
+                  {g.confirmedAt ? ` · confirmed ${fmtDate(g.confirmedAt)}` : ''}
+                </p>
+                {g.failureReason && <p className="text-xs text-red-600 mt-1 flex items-start gap-1"><AlertTriangle className="w-3.5 h-3.5 mt-px" />{g.failureReason}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      <Section title="History">
+        {history.length === 0 ? <p className="text-sm text-gray-400">No activity yet</p> : (
+          <ul className="text-sm divide-y divide-gray-100 -my-1">
+            {[...history].reverse().map((h, i) => (
+              <li key={i} className="py-1.5 flex justify-between gap-3">
+                <span>{humanize(h.action)}{h.note ? <span className="text-gray-500"> — {h.note}</span> : null}</span>
+                <span className="text-xs text-gray-500 flex-shrink-0">{fmtDateTime(h.at)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      {action?.kind === 'check' && (
+        <ReasonModal
+          title={`Mark ${action.check === 'nin' ? 'NIN' : 'selfie'} check as ${action.status}`}
+          description="This settles or overrules the automatic check. The note is saved to the rider's history."
+          label="Note"
+          placeholder={action.status === 'passed' ? 'e.g. Name matches NIMC record apart from spelling' : 'e.g. Selfie does not match the NIN photo'}
+          confirmLabel={action.status === 'passed' ? 'Mark passed' : 'Mark failed'}
+          tone={action.status === 'passed' ? 'success' : 'danger'}
+          loading={busy}
+          onClose={() => setAction(null)}
+          onConfirm={(note) => run(() => api.decideKycCheck(driverId, action.check, action.status, note), `${action.check === 'nin' ? 'NIN' : 'Selfie'} check marked ${action.status}`)}
+        />
+      )}
+      {action?.kind === 'approve' && (
+        <ReasonModal
+          title={`Approve ${name}`}
+          description="The rider is notified, adds a bank account, then can start taking jobs."
+          label="Note"
+          required={false}
+          confirmLabel="Approve rider"
+          tone="success"
+          loading={busy}
+          onClose={() => setAction(null)}
+          onConfirm={(note) => run(() => api.approveKyc(driverId, note || undefined), `${name} approved`)}
+        />
+      )}
+      {action?.kind === 'reject' && (
+        <ReasonModal
+          title={`Reject ${name}`}
+          description="The rider is taken offline and told your reason."
+          placeholder="e.g. Selfie does not match the NIN record"
+          confirmLabel="Reject rider"
+          loading={busy}
+          onClose={() => setAction(null)}
+          onConfirm={(reason) => run(() => api.rejectKyc(driverId, reason), `${name} rejected`)}
+        />
+      )}
+      {action?.kind === 'reopen' && (
+        <ReasonModal
+          title={`Let ${name} try again`}
+          description="Reopens verification for a rejected rider, or one who ran out of attempts."
+          label="Note"
+          placeholder="e.g. Rider sent a clearer photo by email"
+          confirmLabel="Reopen verification"
+          tone="primary"
+          loading={busy}
+          onClose={() => setAction(null)}
+          onConfirm={(note) => run(() => api.reopenKyc(driverId, note), 'Verification reopened')}
+        />
+      )}
+    </Modal>
+  );
+}

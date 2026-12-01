@@ -2,8 +2,9 @@
 
 import React, { useEffect, useState } from 'react';
 import {
-  Package, Users, Building2, DollarSign, Bike, Wallet, AlertCircle, ArrowRight, Star, RefreshCw, Database,
+  Package, Users, Building2, DollarSign, Bike, Wallet, ArrowRight, Star, RefreshCw, Database, ListChecks, CheckCircle2,
 } from 'lucide-react';
+import { QUEUE, type QueueCounts } from './workQueue';
 import {
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
 } from 'recharts';
@@ -44,7 +45,41 @@ function ChartTooltip({ active, payload, label, format }: any) {
 
 const shortDate = (d: string) => new Date(d).toLocaleDateString('en-NG', { day: 'numeric', month: 'short' });
 
-export default function Overview({ onNavigate }: { onNavigate?: (page: string) => void }) {
+function WorkQueue({ queue, pendingCompanies, onNavigate }: { queue: QueueCounts; pendingCompanies: number; onNavigate?: (page: string) => void }) {
+  const rows = [
+    ...QUEUE.map(q => ({ ...q, count: queue[q.key] })),
+    { key: 'companies', page: 'companies', label: (n: number) => `compan${n === 1 ? 'y' : 'ies'} waiting for approval`, action: 'Review', count: pendingCompanies },
+  ];
+  const open = rows.filter(r => (r.count ?? 0) > 0);
+  const loaded = Object.keys(queue).length > 0;
+
+  return (
+    <Card className="mb-5 sm:mb-6">
+      <div className="px-4 sm:px-6 py-4 border-b border-gray-200 flex items-center gap-2">
+        <ListChecks className="w-5 h-5 text-gray-500" />
+        <h2 className="text-base font-bold text-gray-900">Needs attention</h2>
+        {loaded && <span className="text-xs text-gray-500">{open.length === 0 ? 'All clear' : `${open.length} queue${open.length === 1 ? '' : 's'}`}</span>}
+      </div>
+      {!loaded ? <p className="px-6 py-5 text-sm text-gray-400">Checking queues…</p> : open.length === 0 ? (
+        <p className="px-6 py-5 text-sm text-gray-500 flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-emerald-600" /> Nothing waiting on an admin right now.</p>
+      ) : (
+        <ul className="divide-y divide-gray-100">
+          {open.map(r => (
+            <li key={r.key}>
+              <button onClick={() => onNavigate?.(r.page)} className="w-full px-4 sm:px-6 py-3 flex items-center gap-3 text-left hover:bg-gray-50">
+                <span className="min-w-9 h-7 px-2 rounded-full bg-amber-100 text-amber-800 text-sm font-bold tabular-nums flex items-center justify-center">{r.count}</span>
+                <span className="text-sm text-gray-800 flex-1">{r.label(r.count ?? 0)}</span>
+                <span className="text-xs font-semibold text-blue-600 flex items-center gap-1">{r.action} <ArrowRight className="w-3 h-3" /></span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+export default function Overview({ onNavigate, queue = {} }: { onNavigate?: (page: string) => void; queue?: QueueCounts }) {
   const [data, setData] = useState<any>(null);
   const [system, setSystem] = useState<any>(null);
   const [completionRate, setCompletionRate] = useState<number | null>(null);
@@ -104,19 +139,12 @@ export default function Overview({ onNavigate }: { onNavigate?: (page: string) =
 
       {loading && !data ? <LoadingBlock /> : data && (
         <>
-          {/* Needs attention */}
-          {(data.companies?.pending > 0) && (
-            <button
-              onClick={() => onNavigate?.('companies')}
-              className="w-full mb-5 flex items-center gap-3 px-4 py-3 rounded-2xl bg-amber-50 ring-1 ring-amber-600/20 text-left hover:bg-amber-100 transition-colors"
-            >
-              <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0" />
-              <span className="text-sm text-amber-900 flex-1">
-                <b>{data.companies.pending}</b> compan{data.companies.pending === 1 ? 'y is' : 'ies are'} waiting for approval
-              </span>
-              <ArrowRight className="w-4 h-4 text-amber-700" />
-            </button>
-          )}
+          {/* Daily work queue: things that need a person */}
+          <WorkQueue
+            queue={queue}
+            pendingCompanies={data.companies?.pending ?? 0}
+            onNavigate={onNavigate}
+          />
 
           {/* KPIs */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-5 sm:mb-6">
