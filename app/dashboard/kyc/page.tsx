@@ -27,6 +27,11 @@ type Check = 'nin' | 'face' | 'vehicle';
 const CHECK_LABEL: Record<Check, string> = { nin: 'NIN', face: 'Selfie', vehicle: 'Vehicle documents' };
 
 
+// Guarantors were removed from KYC. Older applications can still carry a guarantor step as their
+// status (e.g. "guarantors_pending") or in their history; never show it.
+const isGuarantorValue = (v?: string) => /guarantor/i.test(v ?? '');
+const kycStatus = (s?: string) => (isGuarantorValue(s) ? 'in_progress' : s);
+
 type Action =
   | { kind: 'check'; check: Check; status: 'passed' | 'failed' }
   | { kind: 'approve' } | { kind: 'reject' } | { kind: 'reopen' };
@@ -84,7 +89,7 @@ export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="font-semibold text-gray-900">{a.userId?.name ?? 'Unnamed rider'}</p>
-                      <Badge status={a.kyc?.status} />
+                      <Badge status={kycStatus(a.kyc?.status)} />
                     </div>
                     <p className="text-xs text-gray-500 truncate">
                       {[a.userId?.phone, a.userId?.email].filter(Boolean).join(' · ')} · {humanize(a.vehicleType)} {a.plateNumber ?? ''}
@@ -174,7 +179,8 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
 
   const d = data.driver ?? {};
   const k = data.kyc ?? {};
-  const history: any[] = k.history ?? [];
+  // Guarantors are no longer part of KYC; hide leftover guarantor entries from older applications.
+  const history: any[] = (k.history ?? []).filter((h: any) => !isGuarantorValue(h.action));
   const name = d.user?.name ?? 'Rider';
   const vehicle = data.vehicle;
   const vehicleDocs: any[] = vehicle?.documents ?? [];
@@ -200,7 +206,7 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
   return (
     <Modal
       title={name}
-      subtitle={<span className="flex flex-wrap gap-1.5 mt-1"><Badge status={k.status} /><Badge tone="gray">{humanize(d.vehicleType)} {d.plateNumber ?? ''}</Badge></span>}
+      subtitle={<span className="flex flex-wrap gap-1.5 mt-1"><Badge status={kycStatus(k.status)} /><Badge tone="gray">{humanize(d.vehicleType)} {d.plateNumber ?? ''}</Badge></span>}
       size="xl"
       onClose={onClose}
       footer={
