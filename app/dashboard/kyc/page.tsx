@@ -26,8 +26,6 @@ const nimcName = (n: any) => [n?.firstName, n?.middleName, n?.lastName].filter(B
 type Check = 'nin' | 'face' | 'vehicle';
 const CHECK_LABEL: Record<Check, string> = { nin: 'NIN', face: 'Selfie', vehicle: 'Vehicle documents' };
 
-// Guarantors are switched off by default (KYC_REQUIRED_GUARANTORS); only show them when they're in use.
-const guarantorsInUse = (status?: string) => !!status && !['not_started', 'not_required', 'disabled'].includes(status);
 
 type Action =
   | { kind: 'check'; check: Check; status: 'passed' | 'failed' }
@@ -67,7 +65,7 @@ export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
       <PageHeader
         icon={ShieldCheck}
         title="Rider verification"
-        subtitle="Review NIN, selfie and guarantor checks for individual riders"
+        subtitle="Review NIN, selfie and vehicle documents for individual riders"
         gradient="from-teal-500 to-emerald-600"
       />
 
@@ -95,7 +93,6 @@ export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
                       <CheckChip label="NIN" status={a.kyc?.nin?.status} />
                       <CheckChip label="Selfie" status={a.kyc?.face?.status} />
                       {a.kyc?.vehicle?.status && <CheckChip label="Vehicle" status={a.kyc.vehicle.status} />}
-                      {guarantorsInUse(a.kyc?.guarantors?.status) && <CheckChip label="Guarantors" status={a.kyc.guarantors.status} />}
                     </div>
                   </div>
                   <div className="flex items-center gap-3 sm:flex-col sm:items-end">
@@ -177,7 +174,6 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
 
   const d = data.driver ?? {};
   const k = data.kyc ?? {};
-  const guarantors: any[] = data.guarantors ?? [];
   const history: any[] = k.history ?? [];
   const name = d.user?.name ?? 'Rider';
   const vehicle = data.vehicle;
@@ -185,13 +181,11 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
   const vehicleMissing: string[] = vehicle?.missing ?? [];
   // Approval needs NIN and selfie passed, and the vehicle documents uploaded and not rejected.
   const vehicleReady = !vehicle || (vehicleMissing.length === 0 && !['rejected', 'failed'].includes(vehicle.status));
-  const guarantorsReady = guarantors.length === 0 || k.guarantors?.status === 'passed';
-  const allPassed = k.nin?.status === 'passed' && k.face?.status === 'passed' && vehicleReady && guarantorsReady;
+  const allPassed = k.nin?.status === 'passed' && k.face?.status === 'passed' && vehicleReady;
   const blockers = [
     k.nin?.status !== 'passed' && 'NIN check passed',
     k.face?.status !== 'passed' && 'selfie check passed',
     !vehicleReady && (vehicleMissing.length ? `vehicle documents uploaded (missing: ${vehicleMissing.map(humanize).join(', ')})` : 'vehicle documents re-uploaded'),
-    !guarantorsReady && 'guarantors confirmed',
   ].filter(Boolean) as string[];
   const decided = k.status === 'approved' || k.status === 'rejected';
   const canReopen = k.status === 'rejected' || [k.nin?.status, k.face?.status].includes('locked') || [k.nin?.status, k.face?.status].includes('failed');
@@ -300,31 +294,6 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
             </>
           )}
         </Section>
-      )}
-
-      {guarantors.length > 0 && (
-      <Section title={`Guarantors (${guarantors.length})`} action={<Badge status={k.guarantors?.status} />}>
-        {(
-          <ul className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {guarantors.map((g) => (
-              <li key={g.id} className="p-3 rounded-xl ring-1 ring-gray-200 text-sm">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <p className="font-semibold text-gray-900">{g.name}</p>
-                  <Badge status={g.status} />
-                </div>
-                <p className="text-xs text-gray-600">{humanize(g.relationship)} · {g.occupation ?? '—'}</p>
-                <p className="text-xs text-gray-600"><a href={`tel:${g.phone}`} className="text-blue-600">{g.phone}</a>{g.ninLast4 ? ` · NIN •••• ${g.ninLast4}` : ''}</p>
-                <p className="text-xs text-gray-500 mt-1 break-words">{g.address ?? ''}</p>
-                <p className="text-[11px] text-gray-400 mt-1">
-                  {g.phoneVerifiedAt ? `Phone verified ${fmtDate(g.phoneVerifiedAt)}` : 'Phone not verified'}
-                  {g.confirmedAt ? ` · confirmed ${fmtDate(g.confirmedAt)}` : ''}
-                </p>
-                {g.failureReason && <p className="text-xs text-red-600 mt-1 flex items-start gap-1"><AlertTriangle className="w-3.5 h-3.5 mt-px" />{g.failureReason}</p>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Section>
       )}
 
       <Section title="History">
