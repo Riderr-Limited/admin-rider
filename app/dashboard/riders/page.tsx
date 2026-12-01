@@ -2,11 +2,12 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import {
-  Bike, Star, CheckCircle, XCircle, Trash2, Eye, Pencil, Power, Download, FileText, ExternalLink, Phone, Building2, ShieldCheck, Coins,
+  Bike, Star, CheckCircle, XCircle, Trash2, Eye, Pencil, Power, Download, Phone, Building2, ShieldCheck, Coins,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import DeleteModal from '../DeleteModal';
 import { CommissionDetail } from '../CommissionDetail';
+import { AuthDocument } from '../AuthDocument';
 import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import {
@@ -306,7 +307,10 @@ function RiderDetail({ data, busy, onClose, onEdit, onApprove, onReject, onKyc, 
   const u = d.userId ?? {};
   const appr = approvalOf(d);
   const pres = presence(d);
-  const docs: any[] = d.documents ?? [];
+  // `documents` is an array on most records but can come back as an object keyed by type.
+  const docs: any[] = Array.isArray(d.documents)
+    ? d.documents
+    : Object.entries(d.documents ?? {}).map(([type, v]: [string, any]) => (typeof v === 'string' ? { type, url: v } : { type, ...v }));
 
   return (
     <Modal
@@ -366,20 +370,17 @@ function RiderDetail({ data, busy, onClose, onEdit, onApprove, onReject, onKyc, 
 
       <Section title={`Documents (${docs.length})`}>
         {docs.length === 0 ? <p className="text-sm text-gray-400">No documents uploaded</p> : (
-          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             {docs.map((doc, i) => (
-              <li key={doc._id ?? i}>
-                <a href={doc.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 p-3 rounded-xl ring-1 ring-gray-200 hover:bg-gray-50">
-                  <FileText className="w-5 h-5 text-gray-400 flex-shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-gray-900">{humanize(doc.type)}</p>
-                    <p className="text-xs text-gray-500">{fmtDate(doc.uploadedAt)}{doc.expiryDate ? ` · expires ${fmtDate(doc.expiryDate)}` : ''}</p>
-                  </div>
-                  {doc.verified ? <Badge tone="green">Verified</Badge> : <ExternalLink className="w-4 h-4 text-gray-400" />}
-                </a>
-              </li>
+              <AuthDocument
+                key={doc._id ?? doc.url ?? i}
+                url={doc.url}
+                title={humanize(doc.type)}
+                subtitle={`${fmtDate(doc.uploadedAt)}${doc.expiryDate ? ` · expires ${fmtDate(doc.expiryDate)}` : ''}`}
+                badge={doc.verified ? <Badge tone="green">Verified</Badge> : undefined}
+              />
             ))}
-          </ul>
+          </div>
         )}
       </Section>
 

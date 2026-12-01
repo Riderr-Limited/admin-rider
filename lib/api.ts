@@ -204,7 +204,11 @@ export const api = {
   getKycApplications: (params?: Params) => request<any>(`/admin/kyc${qs(params)}`),
   getKyc: (driverId: string) => request<any>(`/admin/kyc/${driverId}`),
   getKycSelfie: (driverId: string) => requestBlob(`/admin/kyc/${driverId}/selfie`),
-  decideKycCheck: (driverId: string, check: 'nin' | 'face', status: 'passed' | 'failed', note: string) =>
+  // Uploaded documents are served behind auth at GET /api/documents/:id. Takes the url the API returns
+  // ("/api/documents/…"); BASE_URL already ends in /api, so that prefix is dropped.
+  getDocumentBlob: (url: string) => requestBlob(url.replace(/^\/api(?=\/)/, '')),
+  // `vehicle` failed sends the rider back to re-upload their vehicle documents (they're told `note`).
+  decideKycCheck: (driverId: string, check: 'nin' | 'face' | 'vehicle', status: 'passed' | 'failed', note: string) =>
     request<any>(`/admin/kyc/${driverId}/checks/${check}`, json('POST', { status, note })),
   approveKyc: (driverId: string, note?: string) =>
     request<any>(`/admin/kyc/${driverId}/approve`, json('POST', note ? { note } : {})),

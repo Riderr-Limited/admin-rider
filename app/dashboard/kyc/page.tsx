@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { ShieldCheck, Eye, CheckCircle, XCircle, RotateCcw, UserCheck, AlertTriangle, Phone } from 'lucide-react';
 import { api } from '@/lib/api';
+import { AuthDocument } from '../AuthDocument';
 import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import {
@@ -22,8 +23,14 @@ const STATUSES = [
 const pct = (v: unknown) => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '—');
 const nimcName = (n: any) => [n?.firstName, n?.middleName, n?.lastName].filter(Boolean).join(' ') || '—';
 
+type Check = 'nin' | 'face' | 'vehicle';
+const CHECK_LABEL: Record<Check, string> = { nin: 'NIN', face: 'Selfie', vehicle: 'Vehicle documents' };
+
+// Guarantors are switched off by default (KYC_REQUIRED_GUARANTORS); only show them when they're in use.
+const guarantorsInUse = (status?: string) => !!status && !['not_started', 'not_required', 'disabled'].includes(status);
+
 type Action =
-  | { kind: 'check'; check: 'nin' | 'face'; status: 'passed' | 'failed' }
+  | { kind: 'check'; check: Check; status: 'passed' | 'failed' }
   | { kind: 'approve' } | { kind: 'reject' } | { kind: 'reopen' };
 
 export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
@@ -87,7 +94,8 @@ export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
                     <div className="flex flex-wrap gap-1.5 mt-2 text-xs">
                       <CheckChip label="NIN" status={a.kyc?.nin?.status} />
                       <CheckChip label="Selfie" status={a.kyc?.face?.status} />
-                      <CheckChip label="Guarantors" status={a.kyc?.guarantors?.status} />
+                      {a.kyc?.vehicle?.status && <CheckChip label="Vehicle" status={a.kyc.vehicle.status} />}
+                      {guarantorsInUse(a.kyc?.guarantors?.status) && <CheckChip label="Guarantors" status={a.kyc.guarantors.status} />}
                     </div>
                   </div>
                   <div className="flex items-center gap-3 sm:flex-col sm:items-end">
@@ -172,11 +180,23 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
   const guarantors: any[] = data.guarantors ?? [];
   const history: any[] = k.history ?? [];
   const name = d.user?.name ?? 'Rider';
-  const allPassed = k.nin?.status === 'passed' && k.face?.status === 'passed' && k.guarantors?.status === 'passed';
+  const vehicle = data.vehicle;
+  const vehicleDocs: any[] = vehicle?.documents ?? [];
+  const vehicleMissing: string[] = vehicle?.missing ?? [];
+  // Approval needs NIN and selfie passed, and the vehicle documents uploaded and not rejected.
+  const vehicleReady = !vehicle || (vehicleMissing.length === 0 && !['rejected', 'failed'].includes(vehicle.status));
+  const guarantorsReady = guarantors.length === 0 || k.guarantors?.status === 'passed';
+  const allPassed = k.nin?.status === 'passed' && k.face?.status === 'passed' && vehicleReady && guarantorsReady;
+  const blockers = [
+    k.nin?.status !== 'passed' && 'NIN check passed',
+    k.face?.status !== 'passed' && 'selfie check passed',
+    !vehicleReady && (vehicleMissing.length ? `vehicle documents uploaded (missing: ${vehicleMissing.map(humanize).join(', ')})` : 'vehicle documents re-uploaded'),
+    !guarantorsReady && 'guarantors confirmed',
+  ].filter(Boolean) as string[];
   const decided = k.status === 'approved' || k.status === 'rejected';
   const canReopen = k.status === 'rejected' || [k.nin?.status, k.face?.status].includes('locked') || [k.nin?.status, k.face?.status].includes('failed');
 
-  const checkButtons = (check: 'nin' | 'face', current?: string) => !decided && (
+  const checkButtons = (check: Check, current?: string) => !decided && (
     <div className="flex gap-1.5">
       {current !== 'passed' && <button onClick={() => setAction({ kind: 'check', check, status: 'passed' })} className={`${btnSecondary} !py-1 !px-2.5 !text-xs !text-emerald-700`}><CheckCircle className="w-3.5 h-3.5" /> Pass</button>}
       {current !== 'failed' && <button onClick={() => setAction({ kind: 'check', check, status: 'failed' })} className={`${btnSecondary} !py-1 !px-2.5 !text-xs !text-red-600`}><XCircle className="w-3.5 h-3.5" /> Fail</button>}
@@ -198,7 +218,7 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
               <button
                 onClick={() => setAction({ kind: 'approve' })}
                 disabled={busy || !allPassed}
-                title={allPassed ? undefined : 'NIN, selfie and guarantor checks must all pass first'}
+                title={allPassed ? undefined : `Still needed: ${blockers.join('; ')}`}
                 className={btnSuccess}
               ><UserCheck className="w-4 h-4" /> Approve rider</button>
             </>
@@ -208,7 +228,7 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
     >
       {error && <div className="mb-4"><Notice tone="red" onClose={() => setError('')}>{error}</Notice></div>}
       {!decided && !allPassed && (
-        <div className="mb-4"><Notice tone="amber">Approval unlocks once the NIN, selfie and guarantor checks have all passed.</Notice></div>
+        <div className="mb-4"><Notice tone="amber">Approval unlocks once these are done: {blockers.join('; ')}.</Notice></div>
       )}
 
       <Section title="Rider">
@@ -253,8 +273,38 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
         </div>
       </Section>
 
+      {vehicle && (
+        <Section title="Vehicle documents" action={<div className="flex items-center gap-2"><Badge status={vehicle.status} />{checkButtons('vehicle', vehicle.status)}</div>}>
+          <InfoGrid items={[
+            ['Plate number', <b key="pl" className="font-mono">{vehicle.details?.plateNumber ?? d.plateNumber ?? '—'}</b>],
+            ['Vehicle', [humanize(vehicle.details?.vehicleType ?? d.vehicleType), vehicle.details?.vehicleColor].filter(Boolean).join(' · ') || '—'],
+            ['Make / model', [vehicle.details?.vehicleMake, vehicle.details?.vehicleModel, vehicle.details?.vehicleYear].filter(Boolean).join(' ') || '—'],
+            ['Required', (vehicle.required ?? []).map(humanize).join(', ') || '—'],
+          ]} />
+          {vehicleMissing.length > 0 && (
+            <p className="text-sm text-amber-700 mt-3 flex items-start gap-1.5"><AlertTriangle className="w-4 h-4 mt-0.5" />Not uploaded yet: {vehicleMissing.map(humanize).join(', ')}</p>
+          )}
+          {vehicleDocs.length > 0 && (
+            <>
+              <p className="text-xs text-gray-500 mt-4 mb-2">Check the plate in the photo and on the papers matches <b>{vehicle.details?.plateNumber ?? d.plateNumber}</b>, and the vehicle matches the type and colour.</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {vehicleDocs.map((doc, i) => (
+                  <AuthDocument
+                    key={doc.url ?? i}
+                    url={doc.url}
+                    title={humanize(doc.type)}
+                    badge={doc.verified ? <Badge tone="green">Verified</Badge> : undefined}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+        </Section>
+      )}
+
+      {guarantors.length > 0 && (
       <Section title={`Guarantors (${guarantors.length})`} action={<Badge status={k.guarantors?.status} />}>
-        {guarantors.length === 0 ? <p className="text-sm text-gray-400">No guarantors added</p> : (
+        {(
           <ul className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {guarantors.map((g) => (
               <li key={g.id} className="p-3 rounded-xl ring-1 ring-gray-200 text-sm">
@@ -275,6 +325,7 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
           </ul>
         )}
       </Section>
+      )}
 
       <Section title="History">
         {history.length === 0 ? <p className="text-sm text-gray-400">No activity yet</p> : (
@@ -291,21 +342,29 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
 
       {action?.kind === 'check' && (
         <ReasonModal
-          title={`Mark ${action.check === 'nin' ? 'NIN' : 'selfie'} check as ${action.status}`}
-          description="This settles or overrules the automatic check. The note is saved to the rider's history."
+          title={`Mark ${CHECK_LABEL[action.check].toLowerCase()} as ${action.status}`}
+          description={action.check === 'vehicle'
+            ? (action.status === 'failed'
+              ? 'The rider is sent back to re-upload their vehicle documents and is shown your note, so say what to fix.'
+              : 'Marks the vehicle documents verified.')
+            : "This settles or overrules the automatic check. The note is saved to the rider's history."}
           label="Note"
-          placeholder={action.status === 'passed' ? 'e.g. Name matches NIMC record apart from spelling' : 'e.g. Selfie does not match the NIN photo'}
+          placeholder={
+            action.check === 'vehicle'
+              ? (action.status === 'passed' ? 'e.g. Plate matches photo and registration' : 'e.g. Plate is not visible in the photo, please retake it')
+              : action.status === 'passed' ? 'e.g. Name matches NIMC record apart from spelling' : 'e.g. Selfie does not match the NIN photo'
+          }
           confirmLabel={action.status === 'passed' ? 'Mark passed' : 'Mark failed'}
           tone={action.status === 'passed' ? 'success' : 'danger'}
           loading={busy}
           onClose={() => setAction(null)}
-          onConfirm={(note) => run(() => api.decideKycCheck(driverId, action.check, action.status, note), `${action.check === 'nin' ? 'NIN' : 'Selfie'} check marked ${action.status}`)}
+          onConfirm={(note) => run(() => api.decideKycCheck(driverId, action.check, action.status, note), `${CHECK_LABEL[action.check]} marked ${action.status}`)}
         />
       )}
       {action?.kind === 'approve' && (
         <ReasonModal
           title={`Approve ${name}`}
-          description="The rider is notified, adds a bank account, then can start taking jobs."
+          description="Also marks the vehicle documents verified. The rider is notified, adds a bank account, then can start taking jobs."
           label="Note"
           required={false}
           confirmLabel="Approve rider"
