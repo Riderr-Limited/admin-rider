@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   Package, MapPin, Eye, CheckCircle, XCircle, Download, UserPlus, Trash2, Handshake, Phone, MessageSquare, PhoneCall, Star, AlertTriangle,
+  Lock, CalendarClock, KeyRound,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import DeleteModal from '../DeleteModal';
@@ -11,7 +12,7 @@ import Pagination from '../Pagination';
 import {
   Badge, Card, EmptyState, LoadingBlock, Modal, InfoGrid, Section, Notice, ReasonModal, Tabs,
   FilterBar, selectCls, inputCls, btnSecondary, btnSuccess, btnDanger,
-  fmtDateTime, fmtDate, money, humanize, downloadCsv, useDebounced,
+  fmtDateTime, fmtDate, money, humanize, downloadCsv, useDebounced, errorText, paidWith,
 } from '../ui';
 
 // Statuses the Delivery model actually stores.
@@ -36,6 +37,29 @@ const hasDriver = (d: any) => d.driverId !== null && d.driverId !== undefined;
 const driverName = (d: any) => d.driverId?.userId?.name ?? d.driverDetails?.name ?? (hasDriver(d) ? 'Assigned' : 'Unassigned');
 const refOf = (d: any) => d.referenceId ?? d._id?.slice(-8);
 const isClosed = (d: any) => ['delivered', 'completed', 'cancelled', 'failed'].includes(d.status);
+
+// Handover codes: `lockedAt` means the rider entered 5 wrong codes at that stage.
+const lockedStage = (d: any): 'pickup' | 'dropoff' | null => {
+  if (isClosed(d)) return null;
+  if (d.handover?.pickup?.lockedAt && !d.handover.pickup.verifiedAt) return 'pickup';
+  if (d.handover?.dropoff?.lockedAt && !d.handover.dropoff.verifiedAt) return 'dropoff';
+  return null;
+};
+// Unlocking = moving the delivery on through the status endpoint, which skips the code.
+const UNLOCK = {
+  pickup: { status: 'picked_up', label: 'Mark picked up', placeholder: 'e.g. Confirmed with sender by phone' },
+  dropoff: { status: 'delivered', label: 'Mark delivered', placeholder: 'e.g. Recipient confirmed by phone' },
+} as const;
+const isScheduled = (d: any) => !!d.schedule?.scheduledFor && !isClosed(d);
+
+// These two views have no server-side filter: they're built from the latest deliveries in the
+// statuses where a lock or a booking can exist.
+type SpecialView = 'codes_locked' | 'scheduled';
+const SPECIAL: Record<SpecialView, { statuses: string[]; match: (d: any) => boolean }> = {
+  codes_locked: { statuses: ['assigned', 'picked_up'], match: (d) => !!lockedStage(d) },
+  scheduled: { statuses: ['created', 'assigned'], match: isScheduled },
+};
+const SPECIAL_SCAN = 100;
 
 interface DeliveriesProps {
   initialDeliveryId?: string | null;
@@ -70,20 +94,28 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
   const [cancelTarget, setCancelTarget] = useState<any | null>(null);
   const [exporting, setExporting] = useState(false);
 
-  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 4000); };
+  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), tone === 'red' ? 9000 : 4000); };
 
   useEffect(() => { api.getCompanies({ limit: 100 }).then(r => setCompanies(r.data ?? [])).catch(() => {}); }, []);
 
   const fetchDeliveries = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.getDeliveries({
-        page, limit, status, source, companyId, startDate,
-        endDate: endDate ? `${endDate}T23:59:59` : '',
-      });
-      setDeliveries(res.data ?? []);
-      setTotal(res.pagination?.total ?? 0);
-      setTotalPages(res.pagination?.pages ?? 1);
+      const filters = { source, companyId, startDate, endDate: endDate ? `${endDate}T23:59:59` : '' };
+      const special = SPECIAL[status as SpecialView];
+      if (special) {
+        const lists = await Promise.all(special.statuses.map(st => api.getDeliveries({ ...filters, status: st, page: 1, limit: SPECIAL_SCAN })));
+        const rows = lists.flatMap(r => r.data ?? []).filter(special.match);
+        if (status === 'scheduled') rows.sort((a, b) => +new Date(a.schedule.scheduledFor) - +new Date(b.schedule.scheduledFor));
+        setDeliveries(rows);
+        setTotal(rows.length);
+        setTotalPages(1);
+      } else {
+        const res = await api.getDeliveries({ ...filters, page, limit, status });
+        setDeliveries(res.data ?? []);
+        setTotal(res.pagination?.total ?? 0);
+        setTotalPages(res.pagination?.pages ?? 1);
+      }
     } catch (e: any) {
       flash('red', e.message);
     } finally {
@@ -122,7 +154,7 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
       fetchDeliveries();
       if (selected?.delivery?._id) openDetails(selected.delivery._id);
     } catch (e: any) {
-      flash('red', e.message);
+      flash('red', errorText(e));
     } finally {
       setBusy(false);
     }
@@ -149,7 +181,11 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
       {notice && <div className="mb-4"><Notice tone={notice.tone} onClose={() => setNotice(null)}>{notice.text}</Notice></div>}
 
       <Tabs
-        tabs={[{ id: '', label: 'All' }, { id: 'created', label: 'Unassigned' }, ...STATUSES.filter(s => s !== 'created').map(s => ({ id: s, label: humanize(s) }))]}
+        tabs={[
+          { id: '', label: 'All' }, { id: 'created', label: 'Unassigned' },
+          { id: 'codes_locked', label: 'Codes locked' }, { id: 'scheduled', label: 'Scheduled' },
+          ...STATUSES.filter(s => s !== 'created').map(s => ({ id: s, label: humanize(s) })),
+        ]}
         value={status}
         onChange={setStatus}
       />
@@ -174,7 +210,18 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
         </div>
       </FilterBar>
 
-      {loading ? <LoadingBlock /> : deliveries.length === 0 ? <EmptyState icon={Package} text="No deliveries match these filters" /> : (
+      {SPECIAL[status as SpecialView] && (
+        <div className="mb-4">
+          <Notice tone="blue">
+            {status === 'codes_locked'
+              ? 'Deliveries where the rider entered 5 wrong handover codes. Confirm with the sender or recipient by phone, then open the delivery to move it on.'
+              : 'Scheduled deliveries waiting for their time, soonest first.'}
+            {' '}Built from the latest {SPECIAL_SCAN} deliveries in each active status.
+          </Notice>
+        </div>
+      )}
+
+      {loading ? <LoadingBlock /> : deliveries.length === 0 ? <EmptyState icon={status === 'codes_locked' ? Lock : status === 'scheduled' ? CalendarClock : Package} text={status === 'codes_locked' ? 'No deliveries have locked codes' : status === 'scheduled' ? 'No scheduled deliveries' : 'No deliveries match these filters'} /> : (
         <>
           <div className="space-y-3">
             {deliveries.map((d) => (
@@ -186,6 +233,8 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-semibold text-gray-900 font-mono text-sm">{refOf(d)}</h3>
                         {d.source === 'partner_api' && <Badge tone="cyan"><Handshake className="w-3 h-3" /> {d.partnerId?.businessName ?? 'Partner'}</Badge>}
+                        {lockedStage(d) && <Badge tone="red"><Lock className="w-3 h-3" /> {lockedStage(d) === 'pickup' ? 'Pickup' : 'Drop-off'} code locked</Badge>}
+                        {isScheduled(d) && <Badge tone="indigo"><CalendarClock className="w-3 h-3" /> {fmtDateTime(d.schedule.scheduledFor)}{d.schedule.hold ? '' : ' (released)'}</Badge>}
                       </div>
                       <p className="text-xs text-gray-500">{fmtDateTime(d.createdAt)}{d.companyId?.name ? ` · ${d.companyId.name}` : ''}</p>
                     </div>
@@ -211,7 +260,7 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
                     <div><p className="text-xs text-gray-500">Customer</p><p className="font-medium text-gray-900 truncate">{customerName(d)}</p></div>
                     <div><p className="text-xs text-gray-500">Rider</p><p className={`font-medium truncate ${hasDriver(d) ? 'text-gray-900' : 'text-amber-600'}`}>{driverName(d)}</p></div>
                     <div><p className="text-xs text-gray-500">Item</p><p className="font-medium text-gray-900 truncate">{humanize(d.itemDetails?.type)}</p></div>
-                    <div><p className="text-xs text-gray-500">Payment</p><p className="font-medium text-gray-900 truncate">{humanize(d.payment?.method)} · {humanize(d.payment?.status)}</p></div>
+                    <div><p className="text-xs text-gray-500">Payment</p><p className="font-medium text-gray-900 truncate">{paidWith(d.payment?.method)} · {humanize(d.payment?.status)}</p></div>
                   </div>
                 </div>
 
@@ -244,12 +293,13 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
         <ReasonModal
           title={`Mark as ${humanize(statusTarget.status)}`}
           description={<>
+            {lockedStage(statusTarget.delivery) && <><b>Skips the locked handover code.</b> Only do this once you&apos;ve confirmed by phone. </>}
             Override <b>{refOf(statusTarget.delivery)}</b> from <b>{humanize(statusTarget.delivery.status)}</b> to <b>{humanize(statusTarget.status)}</b>. The customer and rider are notified.
             {['delivered', 'completed', 'failed'].includes(statusTarget.status) && ' The rider is freed for new jobs.'}
             {statusTarget.status === 'delivered' && statusTarget.delivery.payment?.method === 'cash' && " Riderr's commission on this cash job is recorded."}
           </>}
           confirmLabel="Update status"
-          placeholder="e.g. Customer confirmed by phone"
+          placeholder={(() => { const st = lockedStage(statusTarget.delivery); return st && UNLOCK[st].status === statusTarget.status ? UNLOCK[st].placeholder : 'e.g. Customer confirmed by phone'; })()}
           loading={busy}
           onClose={() => setStatusTarget(null)}
           onConfirm={(reason) => run(
@@ -375,7 +425,8 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
             <ul className="space-y-2 max-h-64 overflow-y-auto">
               {drivers.map((r) => {
                 const st = DRIVER_STATUS[r.status] ?? { label: humanize(r.status), tone: 'gray' };
-                const blocked = r.status === 'suspended' || r.hasActiveDelivery || r._id === currentDriverId;
+                // Riders with 1-2 nearby jobs can take more; the server answers RIDER_BUSY if not.
+                const blocked = r.status === 'suspended' || r._id === currentDriverId;
                 return (
                   <li key={r._id} className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white ring-1 ring-gray-200 rounded-xl">
                     <div className="min-w-0">
@@ -388,7 +439,7 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
                     <button
                       onClick={() => onAssign(d._id, r._id, isReassign)}
                       disabled={busy || blocked}
-                      title={blocked ? 'Rider is suspended or already on a delivery' : undefined}
+                      title={blocked ? (r._id === currentDriverId ? 'Already this rider' : 'Rider is suspended') : undefined}
                       className="px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-xs font-semibold disabled:opacity-40 flex-shrink-0"
                     >Assign</button>
                   </li>
@@ -398,6 +449,19 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
           )}
         </div>
       )}
+
+      {lockedStage(d) && (() => {
+        const st = lockedStage(d)!;
+        return (
+          <div className="mb-5 p-4 rounded-2xl bg-red-50 ring-1 ring-red-600/20 flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="flex-1 text-sm text-red-900">
+              <p className="font-semibold flex items-center gap-1.5"><Lock className="w-4 h-4" /> {st === 'pickup' ? 'Pickup' : 'Drop-off'} code locked</p>
+              <p>The rider entered 5 wrong codes {fmtDateTime(d.handover[st].lockedAt)}. Confirm with the {st === 'pickup' ? 'sender' : 'recipient'} by phone, then move the delivery on. This skips the code.</p>
+            </div>
+            <button onClick={() => onStatus(d, UNLOCK[st].status)} disabled={busy} className={`${btnSuccess} flex-shrink-0`}><KeyRound className="w-4 h-4" /> {UNLOCK[st].label}</button>
+          </div>
+        );
+      })()}
 
       <Section title="Route">
         <div className="space-y-3 text-sm">
@@ -447,7 +511,7 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
 
       <Section title="Payment">
         <InfoGrid items={[
-          ['Method', humanize(d.payment?.method ?? p?.paymentMethod)],
+          ['Paid with', paidWith(p?.paymentMethod ?? d.payment?.method)],
           ['Status on order', humanize(d.payment?.status)],
           ['Payment record', p ? <Badge key="s" status={p.status} /> : 'None'],
           ['Amount', p ? money(p.amount) : '—'],
@@ -458,6 +522,54 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
           ['Paid at', fmtDateTime(p?.paidAt ?? d.payment?.paidAt)],
         ]} />
       </Section>
+
+      {d.handover && (
+        <Section title="Handover codes">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {(['pickup', 'dropoff'] as const).map(k => {
+              const h = d.handover[k] ?? {};
+              return (
+                <div key={k} className="p-3 rounded-xl ring-1 ring-gray-200 text-sm">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <p className="font-semibold text-gray-900">{k === 'pickup' ? 'Pickup code' : 'Drop-off code'}</p>
+                    {h.verifiedAt ? <Badge tone="green">Verified</Badge> : h.lockedAt ? <Badge tone="red">Locked</Badge> : <Badge tone="gray">Not yet</Badge>}
+                  </div>
+                  <p className="text-xs text-gray-500">
+                    {h.attempts ?? 0} wrong attempt{h.attempts === 1 ? '' : 's'}
+                    {h.verifiedAt ? ` · verified ${fmtDateTime(h.verifiedAt)}` : ''}
+                    {h.lockedAt ? ` · locked ${fmtDateTime(h.lockedAt)}` : ''}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+      )}
+
+      {d.schedule?.scheduledFor && (
+        <Section title="Schedule" action={d.schedule.hold ? <Badge tone="indigo">Waiting for its time</Badge> : <Badge tone="gray">Released</Badge>}>
+          <InfoGrid items={[
+            ['Scheduled for', fmtDateTime(d.schedule.scheduledFor)],
+            ['Sent to riders at', fmtDateTime(d.schedule.releaseAt)],
+            ['Booked by rider', d.schedule.claimedBy ? <span key="cb" className="font-mono text-xs">{String(d.schedule.claimedBy?._id ?? d.schedule.claimedBy).slice(-8)} · {fmtDateTime(d.schedule.claimedAt)}</span> : 'Not booked yet'],
+            ['Released', fmtDateTime(d.schedule.releasedAt)],
+          ]} />
+          {(d.schedule.unclaims ?? []).length > 0 && (
+            <>
+              <p className="text-xs text-gray-500 mt-3 mb-1">Riders who booked it, then gave it up</p>
+              <ul className="text-sm divide-y divide-gray-100">
+                {d.schedule.unclaims.map((u: any, i: number) => (
+                  <li key={i} className="py-1.5 flex justify-between gap-2">
+                    <span className="font-mono text-xs text-gray-600">{String(u.driverId?._id ?? u.driverId ?? '').slice(-8)}</span>
+                    <span className="text-gray-600 truncate">{u.reason ?? 'No reason'}</span>
+                    <span className="text-xs text-gray-400 flex-shrink-0">{fmtDateTime(u.at)}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Section>
+      )}
 
       <Section title="Timeline">
         <ol className="relative border-l-2 border-gray-200 ml-1.5 space-y-3">

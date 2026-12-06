@@ -7,7 +7,7 @@ import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import {
   Badge, Card, EmptyState, LoadingBlock, Modal, InfoGrid, Section, Notice, Tabs, FilterBar,
-  selectCls, inputCls, btnSecondary, fmtDateTime, money, humanize, useDebounced,
+  selectCls, inputCls, btnSecondary, fmtDateTime, money, humanize, useDebounced, errorText,
 } from '../ui';
 
 const STATUSES = ['pending', 'searching', 'assigned', 'accepted', 'arrived', 'picked_up', 'ongoing', 'completed', 'cancelled'];
@@ -29,7 +29,7 @@ export default function Rides() {
   const [busy, setBusy] = useState(false);
   const limit = 15;
 
-  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 4000); };
+  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), tone === 'red' ? 9000 : 4000); };
 
   useEffect(() => { api.getCompanies({ limit: 100 }).then(r => setCompanies(r.data ?? [])).catch(() => {}); }, []);
 
@@ -69,7 +69,7 @@ export default function Rides() {
       fetchRides();
       openRide(rideId);
     } catch (e: any) {
-      flash('red', e.message);
+      flash('red', errorText(e));
     } finally {
       setBusy(false);
     }
@@ -156,7 +156,7 @@ function RideDetail({ ride: r, busy, onClose, onAssign }: { ride: any; busy: boo
                     <p className="text-sm font-medium truncate">{d.name}</p>
                     <p className="text-xs text-gray-500 truncate">{d.phone} · {d.plateNumber ?? '—'} · {humanize(d.status)}</p>
                   </div>
-                  <button onClick={() => onAssign(r._id, d._id)} disabled={busy || d.status === 'suspended' || d.hasActiveDelivery} className="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold disabled:opacity-40">Assign</button>
+                  <button onClick={() => onAssign(r._id, d._id)} disabled={busy || d.status === 'suspended'} className="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold disabled:opacity-40">Assign</button>
                 </li>
               ))}
             </ul>

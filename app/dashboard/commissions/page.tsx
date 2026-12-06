@@ -50,7 +50,8 @@ export default function Commissions({ onChange }: { onChange?: () => void } = {}
           <p className="text-xs text-gray-400">{total} rider{total === 1 ? '' : 's'}</p>
         </Card>
         <Card className="p-4 sm:p-5 text-sm text-gray-600">
-          Owed commission comes out of a rider&apos;s next in-app payout automatically, and riders can pay it in the app.
+          New debts now come only from older cash jobs, and from riders who kept more unused errand money than their fee.
+          Owed amounts come out of a rider&apos;s next in-app payout automatically, and riders can pay in the app.
           Above the limit (₦5,000), a rider is taken offline until they pay it down. Use <b>Record payment</b> for money paid to Riderr outside the app.
         </Card>
       </div>

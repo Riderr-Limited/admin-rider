@@ -7,8 +7,32 @@ import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import {
   Badge, Card, EmptyState, LoadingBlock, Modal, InfoGrid, Section, Notice, FilterBar, ReasonModal, Field,
-  selectCls, inputCls, btnPrimary, btnSecondary, btnSuccess, btnDanger, fmtDateTime, money, humanize, useDebounced,
+  selectCls, inputCls, btnPrimary, btnSecondary, btnSuccess, btnDanger, fmtDateTime, money, humanize, useDebounced, errorText,
 } from '../ui';
+
+type Ok = string | ((res: any) => string);
+type ReasonAction = { title: string; label: string; confirm: string; fn: (reason: string) => Promise<any>; ok?: Ok };
+
+const ITEM_MONEY_TEXT: Record<string, string> = {
+  not_sent: "The rider hasn't started yet",
+  processing: 'Transfer in progress',
+  sent: 'Reached the rider',
+  failed: 'Transfer failed. The rider can retry from their app',
+};
+
+// PATCH /errands/:id/confirm-completion returns settlement: { riderFee, spent, itemMoneySent, paidToRider, refundToCustomer }
+const settlementText = (res: any) => {
+  const st = res?.data?.settlement ?? res?.settlement;
+  if (!st) return 'Errand marked complete';
+  const parts = [`rider paid ${money(st.paidToRider)} (fee ${money(st.riderFee)}, spent ${money(st.spent)} of ${money(st.itemMoneySent)} sent)`];
+  if (st.refundToCustomer > 0) parts.push(`${money(st.refundToCustomer)} unused money queued as a refund to the customer (see Refunds)`);
+  return `Errand complete: ${parts.join('; ')}.`;
+};
+// PATCH /errands/:id/cancel returns refund: { refundPending, amount }
+const cancelText = (res: any) => {
+  const r = res?.data?.refund ?? res?.refund;
+  return r?.refundPending ? `Errand cancelled. ${money(r.amount)} refund queued; pay it back from the Refunds page.` : 'Errand cancelled';
+};
 
 type Kind = 'pod' | 'errand';
 
@@ -31,11 +55,11 @@ export default function Orders() {
   const [selected, setSelected] = useState<any | null>(null);
   const [notice, setNotice] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [reasonAction, setReasonAction] = useState<null | { title: string; label: string; confirm: string; fn: (reason: string) => Promise<any> }>(null);
+  const [reasonAction, setReasonAction] = useState<null | ReasonAction>(null);
   const [settleTarget, setSettleTarget] = useState<any | null>(null);
   const limit = 10;
 
-  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 4500); };
+  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 9000); };
 
   const fetchItems = useCallback(async () => {
     setLoading(true);
@@ -67,16 +91,16 @@ export default function Orders() {
     }
   };
 
-  const run = async (fn: () => Promise<any>, ok: string) => {
+  const run = async (fn: () => Promise<any>, ok: Ok) => {
     setBusy(true);
     try {
-      await fn();
-      flash('green', ok);
+      const res = await fn();
+      flash('green', typeof ok === 'function' ? ok(res) : ok);
       fetchItems();
       if (selected?._id) open(selected._id);
       return true;
     } catch (e: any) {
-      flash('red', e.message);
+      flash('red', errorText(e));
       return false;
     } finally {
       setBusy(false);
@@ -160,7 +184,7 @@ export default function Orders() {
           confirmLabel={reasonAction.confirm}
           loading={busy}
           onClose={() => setReasonAction(null)}
-          onConfirm={async (reason) => { if (await run(() => reasonAction.fn(reason), `${reasonAction.confirm} — done`)) setReasonAction(null); }}
+          onConfirm={async (reason) => { if (await run(() => reasonAction.fn(reason), reasonAction.ok ?? `${reasonAction.confirm}: done`)) setReasonAction(null); }}
         />
       )}
 
@@ -171,14 +195,26 @@ export default function Orders() {
 
 function OrderDetail({ kind, item: it, busy, onClose, onRun, onReason, onSettle }: {
   kind: Kind; item: any; busy: boolean; onClose: () => void;
-  onRun: (fn: () => Promise<any>, ok: string) => Promise<boolean>;
-  onReason: (a: { title: string; label: string; confirm: string; fn: (r: string) => Promise<any> }) => void;
+  onRun: (fn: () => Promise<any>, ok: Ok) => Promise<boolean>;
+  onReason: (a: ReasonAction) => void;
   onSettle: (pod: any) => void;
 }) {
   const [drivers, setDrivers] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const debounced = useDebounced(search, 300);
   const canAssign = it?._id && (kind === 'pod' ? POD_ASSIGNABLE : ERRAND_ASSIGNABLE).includes(it.status);
+  const [payment, setPayment] = useState<any | null>(null);
+  const [paymentError, setPaymentError] = useState('');
+
+  useEffect(() => {
+    if (kind !== 'errand' || !it?._id) return;
+    let alive = true;
+    api.getErrandPayment(it._id)
+      .then(r => { if (alive) { setPayment(r.data ?? null); setPaymentError(''); } })
+      .catch(e => { if (alive) setPaymentError(e.message); });
+    return () => { alive = false; };
+  }, [kind, it?._id, it?.status]);
+  const errandUnpaid = kind === 'errand' && payment && payment.status !== 'successful';
 
   useEffect(() => {
     if (!canAssign) return;
@@ -197,9 +233,9 @@ function OrderDetail({ kind, item: it, busy, onClose, onRun, onReason, onSettle 
     if (it.status === 'DELIVERED_PAID') actions.push(<button key="s" disabled={busy} onClick={() => onSettle(it)} className={btnSuccess}><Banknote className="w-4 h-4" /> Settle to merchant</button>);
     if (POD_CANCELLABLE.includes(it.status)) actions.push(<button key="x" disabled={busy} onClick={() => onReason({ title: `Cancel ${ref}`, label: 'Cancellation reason', confirm: 'Cancel order', fn: (r) => api.cancelPOD(it._id, r) })} className={btnDanger}><XCircle className="w-4 h-4" /> Cancel</button>);
   } else {
-    if (it.status === 'AWAITING_CONFIRMATION') actions.push(<button key="c" disabled={busy} onClick={() => onRun(() => api.confirmErrand(it._id), 'Errand marked complete')} className={btnSuccess}><CheckCircle className="w-4 h-4" /> Confirm completion</button>);
+    if (it.status === 'AWAITING_CONFIRMATION') actions.push(<button key="c" disabled={busy} onClick={() => onRun(() => api.confirmErrand(it._id), settlementText)} className={btnSuccess}><CheckCircle className="w-4 h-4" /> Confirm completion</button>);
     if (!it.disputeRaised && !['CANCELLED'].includes(it.status)) actions.push(<button key="d" disabled={busy} onClick={() => onReason({ title: `Raise dispute on ${ref}`, label: 'Dispute details', confirm: 'Raise dispute', fn: (r) => api.disputeErrand(it._id, r) })} className={btnSecondary}><AlertTriangle className="w-4 h-4" /> Raise dispute</button>);
-    if (ERRAND_CANCELLABLE.includes(it.status)) actions.push(<button key="x" disabled={busy} onClick={() => onReason({ title: `Cancel ${ref}`, label: 'Cancellation reason', confirm: 'Cancel errand', fn: (r) => api.cancelErrand(it._id, r) })} className={btnDanger}><XCircle className="w-4 h-4" /> Cancel</button>);
+    if (ERRAND_CANCELLABLE.includes(it.status)) actions.push(<button key="x" disabled={busy} onClick={() => onReason({ title: `Cancel ${ref}`, label: 'Cancellation reason', confirm: 'Cancel errand', fn: (r) => api.cancelErrand(it._id, r), ok: cancelText })} className={btnDanger}><XCircle className="w-4 h-4" /> Cancel</button>);
   }
 
   return (
@@ -213,6 +249,7 @@ function OrderDetail({ kind, item: it, busy, onClose, onRun, onReason, onSettle 
       {canAssign && (
         <div className="mb-5 p-4 rounded-2xl bg-amber-50 ring-1 ring-amber-600/20">
           <p className="font-semibold text-amber-900 flex items-center gap-2 mb-3"><UserPlus className="w-4 h-4" /> Assign a rider</p>
+          {errandUnpaid && <p className="text-xs text-amber-900 bg-white rounded-xl px-3 py-2 mb-2">The customer hasn&apos;t paid yet. Errands can only be assigned once paid.</p>}
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rider…" className={`${inputCls} bg-white mb-2`} />
           {drivers.length === 0 ? <p className="text-xs text-gray-600 bg-white rounded-xl px-4 py-3">No riders found.</p> : (
             <ul className="space-y-2 max-h-56 overflow-y-auto">
@@ -220,10 +257,10 @@ function OrderDetail({ kind, item: it, busy, onClose, onRun, onReason, onSettle 
                 <li key={d._id} className="flex items-center justify-between gap-3 px-3 py-2 bg-white ring-1 ring-gray-200 rounded-xl">
                   <div className="min-w-0">
                     <p className="text-sm font-medium truncate">{d.name}</p>
-                    <p className="text-xs text-gray-500 truncate">{d.phone} · {humanize(d.vehicleType)} · {humanize(d.status)}</p>
+                    <p className="text-xs text-gray-500 truncate">{d.phone} · {humanize(d.vehicleType)} · {humanize(d.status)}{d.hasActiveDelivery ? ' · has a job already' : ''}</p>
                   </div>
                   <button
-                    disabled={busy || d.status === 'suspended'}
+                    disabled={busy || d.status === 'suspended' || !!errandUnpaid}
                     onClick={() => onRun(() => (kind === 'pod' ? api.assignPODDriver(it._id, d._id) : api.assignErrandRider(it._id, d._id)), 'Rider assigned')}
                     className="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold disabled:opacity-40"
                   >Assign</button>
@@ -292,6 +329,20 @@ function OrderDetail({ kind, item: it, busy, onClose, onRun, onReason, onSettle 
               ['Payment', `${humanize(it.paymentMethod)} · ${humanize(it.paymentStatus)}`],
               ['Receipt / proof', (it.receiptUrl || it.completionProof) ? <span key="r" className="flex gap-2">{it.receiptUrl && <a href={it.receiptUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline">Receipt</a>}{it.completionProof && <a href={it.completionProof} target="_blank" rel="noreferrer" className="text-blue-600 underline">Proof photo</a>}</span> : '—'],
             ]} />
+          </Section>
+          <Section title="Payment">
+            {paymentError ? <p className="text-sm text-red-600">{paymentError}</p> : !payment ? <p className="text-sm text-gray-400">Loading…</p> : (
+              <InfoGrid items={[
+                ['Status', <Badge key="s" status={payment.status} />],
+                ['Total paid', <b key="t">{money(payment.total)}</b>],
+                ['Item money', money(payment.itemMoney)],
+                ['Delivery fee', money(payment.deliveryFee)],
+                ['Item money to rider', <span key="im" className="inline-flex items-center gap-1.5"><Badge status={payment.itemMoneyStatus ?? 'not_sent'} /><span className="text-xs text-gray-500">{ITEM_MONEY_TEXT[payment.itemMoneyStatus] ?? ''}</span></span>],
+                ['Rider payout', humanize(payment.payoutStatus ?? 'not paid out yet')],
+                ['Refund', payment.refund ? `${money(payment.refund.amount)} · ${humanize(payment.refund.status ?? (payment.refund.refundPending ? 'pending' : ''))}` : '—'],
+                ['Reference', <span key="r" className="font-mono text-xs break-all">{payment.reference ?? '—'}</span>],
+              ]} />
+            )}
           </Section>
           {(it.disputeDetails || it.failureReason || it.cancelledBy?.reason) && (
             <Section title="Issues">

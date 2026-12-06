@@ -34,6 +34,32 @@ export function humanize(value?: string | null) {
   return value.replace(/[_-]+/g, ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase());
 }
 
+// paymentMethod is card, bank_transfer, opay or ussd once paid, or `checkout` while the customer hasn't paid.
+export function paidWith(method?: string | null) {
+  if (!method) return '—';
+  return ({ checkout: 'Not paid yet', opay: 'OPay', ussd: 'USSD', bank_transfer: 'Bank transfer', card: 'Card' } as Record<string, string>)[method] ?? humanize(method);
+}
+
+// What an admin should read when an assignment (or other action) fails. RIDER_BUSY (409) explains
+// why the rider can't take one more job and lists the jobs they already have.
+const BUSY_REASON: Record<string, string> = {
+  JOB_LIMIT_REACHED: 'This rider already has 3 jobs, the most allowed at once. Pick another rider.',
+  JOB_TOO_FAR: "This pickup is more than 3 km from the rider's current jobs. Pick another rider.",
+  ACTIVE_JOB: "This rider is on a ride, and rides can't be combined with other jobs. Pick another rider.",
+};
+
+export function errorText(e: any): string {
+  const body = e?.body ?? {};
+  if (e?.code === 'RIDER_BUSY') {
+    const base = BUSY_REASON[body.reason] ?? e.message;
+    const jobs = (body.activeJobs ?? []).map((j: any) =>
+      `${j.referenceId ?? String(j.id ?? '').slice(-8)} (${humanize(j.type).toLowerCase()}, ${humanize(j.status).toLowerCase()})`);
+    return jobs.length ? `${base} Their current jobs: ${jobs.join(', ')}.` : base;
+  }
+  if (e?.code === 'PAYMENT_REQUIRED') return "The customer hasn't paid for this errand yet, so it can't be assigned.";
+  return e?.message ?? 'Something went wrong';
+}
+
 export function initial(name?: string) {
   return name?.trim()?.[0]?.toUpperCase() ?? '?';
 }
@@ -56,6 +82,8 @@ export const STATUS_TONE: Record<string, string> = {
   // money
   paid: 'green', owed: 'red', withdrawing: 'amber', available: 'blue', refund_pending: 'orange',
   partially_recovered: 'amber',
+  // errand item money
+  sent: 'green', not_sent: 'gray',
 };
 
 const TONES: Record<string, string> = {

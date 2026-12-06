@@ -7,10 +7,11 @@ import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import {
   Badge, Card, EmptyState, LoadingBlock, Modal, InfoGrid, Section, Notice, Field, FilterBar,
-  selectCls, inputCls, btnSecondary, btnDanger, iconBtn, fmtDate, fmtDateTime, money, humanize, downloadCsv,
+  selectCls, inputCls, btnSecondary, btnDanger, iconBtn, fmtDate, fmtDateTime, money, humanize, downloadCsv, paidWith,
 } from '../ui';
 
 const refOf = (p: any) => p.transactionReference ?? p.paystackReference ?? p.gatewayReference ?? p._id?.slice(-10);
+const isErrand = (p: any) => !!p.errandId || p.metadata?.kind === 'errand';
 const refundStatusOf = (p: any) => p.refundStatus ?? (p.refund?.status && p.refund.status !== 'none' ? p.refund.status : null);
 
 export default function Payments() {
@@ -128,7 +129,7 @@ export default function Payments() {
               <table className="w-full text-sm">
                 <thead className="bg-gray-50 text-left">
                   <tr>
-                    {['Reference', 'Customer', 'Company', 'Method', 'Amount', 'Fee', 'Status', 'Date', ''].map(h => (
+                    {['Reference', 'Customer', 'Company', 'Paid with', 'Amount', 'Fee', 'Status', 'Date', ''].map(h => (
                       <th key={h} className="px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider whitespace-nowrap">{h}</th>
                     ))}
                   </tr>
@@ -136,10 +137,13 @@ export default function Payments() {
                 <tbody className="divide-y divide-gray-100">
                   {payments.map((p) => (
                     <tr key={p._id} className="hover:bg-gray-50">
-                      <td className="px-4 py-3 font-mono text-xs text-blue-700 max-w-[160px] truncate">{refOf(p)}</td>
+                      <td className="px-4 py-3 max-w-[180px]">
+                        <p className="font-mono text-xs text-blue-700 truncate">{refOf(p)}</p>
+                        {isErrand(p) && <Badge tone="violet" className="mt-0.5">Errand</Badge>}
+                      </td>
                       <td className="px-4 py-3"><p className="font-medium text-gray-900 truncate max-w-[160px]">{p.customerId?.name ?? '—'}</p><p className="text-xs text-gray-500 truncate max-w-[160px]">{p.customerId?.email ?? ''}</p></td>
                       <td className="px-4 py-3 text-gray-700 truncate max-w-[140px]">{p.companyId?.name ?? '—'}</td>
-                      <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{humanize(p.paymentMethod)}</td>
+                      <td className={`px-4 py-3 whitespace-nowrap ${p.paymentMethod === 'checkout' ? 'text-amber-700' : 'text-gray-700'}`}>{paidWith(p.paymentMethod)}</td>
                       <td className="px-4 py-3 font-semibold tabular-nums whitespace-nowrap">{money(p.amount)}</td>
                       <td className="px-4 py-3 text-gray-600 tabular-nums whitespace-nowrap">{money(p.platformFee)}</td>
                       <td className="px-4 py-3"><div className="flex flex-wrap gap-1"><Badge status={p.status} />{refundStatusOf(p) && <Badge tone="orange">Refund {humanize(refundStatusOf(p))}</Badge>}{p.metadata?.payoutStatus && <Badge status={p.metadata.payoutStatus}>Payout {humanize(p.metadata.payoutStatus)}</Badge>}</div></td>
@@ -170,7 +174,8 @@ export default function Payments() {
                 <div className="flex flex-wrap items-center gap-1.5 mt-2 text-xs text-gray-500">
                   <Badge status={p.status} />
                   {refundStatusOf(p) && <Badge tone="orange">Refund {humanize(refundStatusOf(p))}</Badge>}
-                  <span>{humanize(p.paymentMethod)} · fee {money(p.platformFee)} · {fmtDate(p.createdAt)}</span>
+                  {isErrand(p) && <Badge tone="violet">Errand</Badge>}
+                  <span>{paidWith(p.paymentMethod)} · fee {money(p.platformFee)} · {fmtDate(p.createdAt)}</span>
                 </div>
                 <div className="flex justify-end gap-2 mt-3 pt-2 border-t border-gray-100">
                   {canRefund(p) && <button onClick={() => setRefundTarget(p)} className={`${btnSecondary} !py-1.5 !text-orange-700`}><RotateCcw className="w-4 h-4" /> Refund</button>}
@@ -194,7 +199,7 @@ export default function Payments() {
               ['Platform fee', money(selected.platformFee)],
               ['Company share', money(selected.companyAmount)],
               ['Gateway', humanize(selected.gateway)],
-              ['Method', humanize(selected.paymentMethod)],
+              ['Paid with', paidWith(selected.paymentMethod)],
               ['Type', humanize(selected.paymentType)],
               ['Reference', <span key="r" className="font-mono text-xs break-all">{refOf(selected)}</span>],
               ['Paid at', fmtDateTime(selected.paidAt)],
@@ -207,9 +212,30 @@ export default function Payments() {
               ['Customer', `${selected.customerId?.name ?? '—'} ${selected.customerId?.email ? `(${selected.customerId.email})` : ''}`],
               ['Rider', selected.driverId?.userId?.name ?? '—'],
               ['Company', selected.companyId?.name ?? '—'],
-              ['Delivery', <span key="d" className="font-mono text-xs">{selected.deliveryId?.referenceId ?? selected.deliveryId?._id ?? selected.deliveryId ?? '—'}</span>],
+              isErrand(selected)
+                ? ['Errand', <span key="e" className="font-mono text-xs">{selected.errandId?.referenceId ?? selected.errandId?._id ?? selected.errandId ?? '—'}</span>]
+                : ['Delivery', <span key="d" className="font-mono text-xs">{selected.deliveryId?.referenceId ?? selected.deliveryId?._id ?? selected.deliveryId ?? '—'}</span>],
             ]} />
           </Section>
+          {(selected.checkoutRefs ?? []).length > 0 && (
+            <Section title="Other checkout references">
+              <p className="text-xs text-gray-500 mb-2">The customer reopened the checkout page. Search Flutterwave by these too.</p>
+              <ul className="space-y-1">
+                {selected.checkoutRefs.map((r: string) => <li key={r} className="font-mono text-xs break-all">{r}</li>)}
+              </ul>
+            </Section>
+          )}
+          {isErrand(selected) && (
+            <Section title="Errand money">
+              <InfoGrid items={[
+                ['Item money', money(selected.metadata?.itemMoney)],
+                ['Delivery fee', money(selected.metadata?.deliveryFee)],
+                ['Item money to rider', <Badge key="ims" status={selected.metadata?.itemMoneyStatus ?? 'not_sent'} />],
+                ['Unused money refund', selected.metadata?.unusedRefundId ? <span key="u" className="font-mono text-xs">{String(selected.metadata.unusedRefundId).slice(-8)}</span> : '—'],
+                ['Rider kept more than their fee', selected.metadata?.errandDebtRecorded ? `${money(selected.metadata.errandDebtRecorded)} added to commission owed` : '—'],
+              ]} />
+            </Section>
+          )}
           <Section title="Escrow & settlement">
             <InfoGrid items={[
               ['Split type', humanize(selected.escrowDetails?.splitType)],

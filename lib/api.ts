@@ -173,6 +173,8 @@ export const api = {
   // Errands
   getErrands: (params?: Params) => request<any>(`/errands${qs(params)}`),
   getErrand: (id: string) => request<any>(`/errands/${id}`),
+  // { reference, status, total, itemMoney, deliveryFee, itemMoneyStatus, payoutStatus, refund }
+  getErrandPayment: (id: string) => request<any>(`/errands/${id}/payment`),
   assignErrandRider: (id: string, driverId: string) => request<any>(`/errands/${id}/assign`, json('POST', { driverId })),
   confirmErrand: (id: string) => request<any>(`/errands/${id}/confirm-completion`, json('PATCH')),
   cancelErrand: (id: string, reason: string) => request<any>(`/errands/${id}/cancel`, json('PATCH', { reason })),

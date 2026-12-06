@@ -12,6 +12,8 @@ import {
 
 const jobLabel = (job: any) =>
   job?.type === 'commission_overpayment' ? 'Commission overpaid by rider' : `${humanize(job?.type)} ${String(job?.id ?? '').slice(-8)}`;
+// Errands produce two kinds of refund: a full refund when cancelled, and item money the rider didn't spend.
+const isUnusedItemMoney = (r: any) => /unused item money/i.test(r.reason ?? '');
 
 export default function Refunds({ onChange }: { onChange?: () => void } = {}) {
   const [status, setStatus] = useState<'pending' | 'refunded' | 'all'>('pending');
@@ -86,6 +88,8 @@ export default function Refunds({ onChange }: { onChange?: () => void } = {}) {
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-semibold text-gray-900">{r.customer?.name ?? 'Customer'}</p>
                         <Badge tone={r.job?.type === 'commission_overpayment' ? 'violet' : 'gray'}>{jobLabel(r.job)}</Badge>
+                        {isUnusedItemMoney(r) && <Badge tone="cyan">Unused item money</Badge>}
+                        {r.job?.type === 'errand' && !isUnusedItemMoney(r) && <Badge tone="orange">Cancelled errand: full refund</Badge>}
                         {r.status && <Badge status={r.status} />}
                       </div>
                       <p className="text-xs text-gray-500">
