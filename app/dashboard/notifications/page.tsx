@@ -36,7 +36,15 @@ function actionUrlToPage(actionUrl?: string): string | null {
 
 // Delivery alerts (new_delivery, no_drivers_available, unassigned_delivery) carry
 // data.deliveryId but no actionUrl — route those straight to the Deliveries tab.
-function resolveNavigation(n: any): { page: string; deliveryId?: string } | null {
+function resolveNavigation(n: any): { page: string; deliveryId?: string; paymentId?: string } | null {
+  // Payment alerts are identified by data.type:
+  //   payment_amount_mismatch: the customer paid less than the fare → open that payment;
+  //   payment_after_cancel: money arrived for a cancelled booking, now in the refund queue;
+  //   payout failures ("Rider payouts are failing") → Rider payouts.
+  const dataType = String(n.data?.type ?? '');
+  if (dataType === 'payment_amount_mismatch') return { page: 'payments', paymentId: n.data?.paymentId };
+  if (dataType === 'payment_after_cancel') return { page: 'refunds' };
+  if (/payout/i.test(dataType)) return { page: 'payouts' };
   const viaActionUrl = actionUrlToPage(n.actionUrl);
   if (viaActionUrl) return { page: viaActionUrl, deliveryId: n.data?.deliveryId };
   if (n.type === 'delivery' && n.data?.deliveryId) return { page: 'deliveries', deliveryId: n.data.deliveryId };
@@ -55,7 +63,7 @@ const NOTIF_TYPES = [
   'security', 'promotion', 'order', 'support', 'driver', 'company', 'call',
 ];
 
-interface NavigateMeta { deliveryId?: string }
+interface NavigateMeta { deliveryId?: string; paymentId?: string }
 
 export default function NotificationsPage({ onNavigate, onUnreadCountChange }: { onNavigate?: (page: string, meta?: NavigateMeta) => void; onUnreadCountChange?: (count: number) => void }) {
   // ── Inbox state ────────────────────────────────────────────────────────────
@@ -286,7 +294,7 @@ export default function NotificationsPage({ onNavigate, onUnreadCountChange }: {
                   const nav = resolveNavigation(n);
                   const handleRowClick = () => {
                     if (!n.read) markRead(n._id);
-                    if (nav && onNavigate) onNavigate(nav.page, { deliveryId: nav.deliveryId });
+                    if (nav && onNavigate) onNavigate(nav.page, { deliveryId: nav.deliveryId, paymentId: nav.paymentId });
                   };
                   return (
                   <div

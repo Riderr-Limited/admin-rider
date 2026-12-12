@@ -37,7 +37,10 @@ export function humanize(value?: string | null) {
 // paymentMethod is card, bank_transfer, opay or ussd once paid, or `checkout` while the customer hasn't paid.
 export function paidWith(method?: string | null) {
   if (!method) return '—';
-  return ({ checkout: 'Not paid yet', opay: 'OPay', ussd: 'USSD', bank_transfer: 'Bank transfer', card: 'Card' } as Record<string, string>)[method] ?? humanize(method);
+  return ({
+    checkout: 'Not paid yet', opay: 'OPay', ussd: 'USSD', bank_transfer: 'Bank transfer', card: 'Card',
+    manual_bank_transfer: "Transfer to Riderr's account", cash: 'Cash (older booking)',
+  } as Record<string, string>)[method] ?? humanize(method);
 }
 
 // What an admin should read when an assignment (or other action) fails. RIDER_BUSY (409) explains
@@ -83,7 +86,7 @@ export const STATUS_TONE: Record<string, string> = {
   paid: 'green', owed: 'red', withdrawing: 'amber', available: 'blue', refund_pending: 'orange',
   partially_recovered: 'amber',
   // errand item money
-  sent: 'green', not_sent: 'gray',
+  sent: 'green', not_sent: 'gray', unsure: 'orange',
 };
 
 const TONES: Record<string, string> = {

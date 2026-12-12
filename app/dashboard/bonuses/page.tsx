@@ -5,6 +5,7 @@ import { Gift, Plus, Play, Pause, Zap, Trash2, XCircle, Trophy, Clock, Users as 
 import { api } from '@/lib/api';
 import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
+import RiderWithdrawals from '../RiderWithdrawals';
 import {
   Badge, Card, EmptyState, LoadingBlock, Modal, Notice, Tabs, Field, ReasonModal, MiniStat,
   inputCls, selectCls, btnPrimary, btnSecondary, fmtDate, fmtDateTime, money, humanize,
@@ -79,7 +80,7 @@ export default function Bonuses() {
 
       {view === 'programmes' && <Programmes key={reloadKey} flash={flash} />}
       {view === 'rewards' && <Rewards key={reloadKey} flash={flash} />}
-      {view === 'withdrawals' && <Withdrawals key={reloadKey} flash={flash} />}
+      {view === 'withdrawals' && <RiderWithdrawals key={reloadKey} kind="bonus" initialStatus="failed" />}
     </div>
   );
 }
@@ -476,70 +477,6 @@ function Rewards({ flash }: { flash: (t: 'green' | 'red', s: string) => void }) 
           onClose={() => setCancelTarget(null)}
           onConfirm={cancel}
         />
-      )}
-    </>
-  );
-}
-
-// ── Withdrawals ──────────────────────────────────────────────────────────────
-
-function Withdrawals({ flash }: { flash: (t: 'green' | 'red', s: string) => void }) {
-  const [items, setItems] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState('failed');
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.getRiderWithdrawals({ status, page });
-      const list = res.data?.withdrawals ?? res.data?.items ?? res.data ?? [];
-      setItems(Array.isArray(list) ? list : []);
-      const pg = res.pagination ?? res.data?.pagination;
-      setTotal(pg?.total ?? 0);
-      setTotalPages(pg?.pages ?? 1);
-    } catch (e: any) { flash('red', e.message); } finally { setLoading(false); }
-  }, [status, page]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => { setPage(1); }, [status]);
-
-  return (
-    <>
-      <Tabs tabs={['failed', 'processing', 'paid'].map(s => ({ id: s, label: humanize(s) }))} value={status} onChange={setStatus} />
-      {status === 'failed' && (
-        <div className="mb-4"><Notice tone="blue">A failed withdrawal is usually a bank account problem. Check the rider&apos;s account details with them; they can retry from the app.</Notice></div>
-      )}
-      {loading ? <LoadingBlock /> : items.length === 0 ? <EmptyState icon={Gift} text={`No ${status} withdrawals`} /> : (
-        <>
-          <div className="space-y-3">
-            {items.map((w) => {
-              const rider = rewardRider(w);
-              return (
-                <Card key={w._id} className="p-4 flex flex-col sm:flex-row sm:items-center gap-3">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="font-semibold text-gray-900">{rider?.name ?? 'Rider'}</p>
-                      <Badge status={w.status} />
-                    </div>
-                    <p className="text-xs text-gray-500">
-                      {rider?.phone ?? ''}{w.bank?.bankName || w.bankName ? ` · ${w.bank?.bankName ?? w.bankName}` : ''}
-                      {(w.bank?.last4 ?? w.accountLast4) ? ` •••• ${w.bank?.last4 ?? w.accountLast4}` : ''} · {fmtDateTime(w.createdAt)}
-                    </p>
-                    {w.error && <p className="text-sm text-red-700 mt-1">{w.error}</p>}
-                  </div>
-                  <div className="text-right text-sm">
-                    <p className="font-bold tabular-nums">{money(w.amountSent ?? w.amount)}</p>
-                    <p className="text-xs text-gray-500">{money(w.amount)} earned{w.commissionDeducted ? ` − ${money(w.commissionDeducted)} commission` : ''}</p>
-                  </div>
-                </Card>
-              );
-            })}
-          </div>
-          <Pagination page={page} totalPages={totalPages} total={total} onChange={setPage} />
-        </>
       )}
     </>
   );

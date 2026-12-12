@@ -1,20 +1,38 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
-import { DollarSign, RotateCcw, Eye, Download, AlertTriangle } from 'lucide-react';
+import { DollarSign, RotateCcw, Eye, Download, AlertTriangle, RefreshCw } from 'lucide-react';
 import { api } from '@/lib/api';
 import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import {
   Badge, Card, EmptyState, LoadingBlock, Modal, InfoGrid, Section, Notice, Field, FilterBar,
-  selectCls, inputCls, btnSecondary, btnDanger, iconBtn, fmtDate, fmtDateTime, money, humanize, downloadCsv, paidWith,
+  selectCls, inputCls, btnSecondary, btnDanger, iconBtn, fmtDate, fmtDateTime, money, humanize, downloadCsv, paidWith, errorText,
 } from '../ui';
 
 const refOf = (p: any) => p.transactionReference ?? p.paystackReference ?? p.gatewayReference ?? p._id?.slice(-10);
 const isErrand = (p: any) => !!p.errandId || p.metadata?.kind === 'errand';
+// How the payment was confirmed (metadata.confirmedBy).
+const CONFIRMED_BY: Record<string, string> = {
+  webhook: 'Flutterwave webhook',
+  gateway_check: 'Riderr asked Flutterwave',
+  card: 'Card authorisation', otp: 'OTP', pin: 'PIN',
+};
+// Why Riderr's own check marked it failed (metadata.failureCode). Re-checked for 24 hours; money that arrives later is still accepted.
+const GATEWAY_FAILURE: Record<string, string> = {
+  GATEWAY_FAILED: 'Flutterwave said the payment failed or was cancelled.',
+  TRANSFER_EXPIRED: 'The one-off transfer account expired with nothing received.',
+};
+// The reference to ask Flutterwave about: the one actually paid, else the payment's own, else a reopened checkout's.
+const verifyRefOf = (p: any): string | undefined =>
+  p.metadata?.paidWithReference ?? p.transactionReference ?? p.reference ?? (p.checkoutRefs ?? [])[0];
+const isManualTransfer = (p: any) => p.paymentMethod === 'manual_bank_transfer';
+const canVerify = (p: any) => !!verifyRefOf(p) && !isManualTransfer(p) && ['pending', 'processing', 'failed'].includes(p.status);
 const refundStatusOf = (p: any) => p.refundStatus ?? (p.refund?.status && p.refund.status !== 'none' ? p.refund.status : null);
 
-export default function Payments() {
+export default function Payments({ initialPaymentId, onConsumeInitialPaymentId }: {
+  initialPaymentId?: string | null; onConsumeInitialPaymentId?: () => void;
+} = {}) {
   const [payments, setPayments] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [totals, setTotals] = useState<any>(null);
@@ -34,7 +52,8 @@ export default function Payments() {
   const [exporting, setExporting] = useState(false);
   const limit = 15;
 
-  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 5000); };
+  const [verifying, setVerifying] = useState(false);
+  const flash = (tone: 'green' | 'red', text: string) => { setNotice({ tone, text }); setTimeout(() => setNotice(null), 8000); };
 
   useEffect(() => { api.getCompanies({ limit: 100 }).then(r => setCompanies(r.data ?? [])).catch(() => {}); }, []);
 
@@ -63,6 +82,32 @@ export default function Payments() {
       const res = await api.getPaymentById(id);
       setSelected(res.data);
     } catch (e: any) { flash('red', e.message); }
+  };
+
+  // Opened from a notification (e.g. "Payment amount doesn't match").
+  useEffect(() => {
+    if (initialPaymentId) { openPayment(initialPaymentId); onConsumeInitialPaymentId?.(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPaymentId]);
+
+  // GET /payments/verify/:reference asks Flutterwave and applies the answer straight away.
+  const verify = async (p: any) => {
+    const ref = verifyRefOf(p);
+    if (!ref) return;
+    setVerifying(true);
+    try {
+      const res = await api.verifyPayment(ref);
+      const st = res.data?.status;
+      if (st === 'successful') flash('green', 'Flutterwave confirms this payment. It is now marked paid.');
+      else if (res.code === 'AMOUNT_MISMATCH' || res.data?.code === 'AMOUNT_MISMATCH') flash('red', res.message ?? res.data?.message ?? 'The customer paid less than the fare. It stays pending.');
+      else flash('green', 'Not paid yet: Flutterwave has no completed payment for it.');
+    } catch (e: any) {
+      flash('red', e.code === 'PAYMENT_FAILED' ? 'Flutterwave says this payment failed. It is now marked failed.' : errorText(e));
+    } finally {
+      setVerifying(false);
+      openPayment(p._id);
+      fetchPayments();
+    }
   };
 
   const handleExport = async () => {
@@ -146,7 +191,7 @@ export default function Payments() {
                       <td className={`px-4 py-3 whitespace-nowrap ${p.paymentMethod === 'checkout' ? 'text-amber-700' : 'text-gray-700'}`}>{paidWith(p.paymentMethod)}</td>
                       <td className="px-4 py-3 font-semibold tabular-nums whitespace-nowrap">{money(p.amount)}</td>
                       <td className="px-4 py-3 text-gray-600 tabular-nums whitespace-nowrap">{money(p.platformFee)}</td>
-                      <td className="px-4 py-3"><div className="flex flex-wrap gap-1"><Badge status={p.status} />{refundStatusOf(p) && <Badge tone="orange">Refund {humanize(refundStatusOf(p))}</Badge>}{p.metadata?.payoutStatus && <Badge status={p.metadata.payoutStatus}>Payout {humanize(p.metadata.payoutStatus)}</Badge>}</div></td>
+                      <td className="px-4 py-3"><div className="flex flex-wrap gap-1"><Badge status={p.status} />{p.metadata?.amountMismatch && <Badge tone="red">Paid too little</Badge>}{p.metadata?.paidAfterCancel && <Badge tone="orange">Paid after cancel</Badge>}{refundStatusOf(p) && <Badge tone="orange">Refund {humanize(refundStatusOf(p))}</Badge>}{p.metadata?.payoutStatus && <Badge status={p.metadata.payoutStatus}>Payout {humanize(p.metadata.payoutStatus)}</Badge>}</div></td>
                       <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{fmtDate(p.createdAt)}</td>
                       <td className="px-4 py-3">
                         <div className="flex gap-0.5">
@@ -173,6 +218,8 @@ export default function Payments() {
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 mt-2 text-xs text-gray-500">
                   <Badge status={p.status} />
+                  {p.metadata?.amountMismatch && <Badge tone="red">Paid too little</Badge>}
+                  {p.metadata?.paidAfterCancel && <Badge tone="orange">Paid after cancel</Badge>}
                   {refundStatusOf(p) && <Badge tone="orange">Refund {humanize(refundStatusOf(p))}</Badge>}
                   {isErrand(p) && <Badge tone="violet">Errand</Badge>}
                   <span>{paidWith(p.paymentMethod)} · fee {money(p.platformFee)} · {fmtDate(p.createdAt)}</span>
@@ -191,8 +238,37 @@ export default function Payments() {
 
       {selected && (
         <Modal title="Payment details" subtitle={<Badge status={selected.status} />} size="lg" onClose={() => setSelected(null)}
-          footer={canRefund(selected) && <button onClick={() => { setRefundTarget(selected); setSelected(null); }} className={`${btnSecondary} !text-orange-700`}><RotateCcw className="w-4 h-4" /> Record refund</button>}
+          footer={(canRefund(selected) || canVerify(selected)) && (
+            <div className="flex flex-wrap gap-2">
+              {canVerify(selected) && (
+                <button onClick={() => verify(selected)} disabled={verifying} className={btnSecondary}>
+                  <RefreshCw className={`w-4 h-4 ${verifying ? 'animate-spin' : ''}`} /> {verifying ? 'Checking…' : 'Check with Flutterwave now'}
+                </button>
+              )}
+              {canRefund(selected) && <button onClick={() => { setRefundTarget(selected); setSelected(null); }} className={`${btnSecondary} !text-orange-700 sm:ml-auto`}><RotateCcw className="w-4 h-4" /> Record refund</button>}
+            </div>
+          )}
         >
+          {selected.metadata?.amountMismatch && (() => {
+            const m = selected.metadata.amountMismatch;
+            return (
+              <div className="mb-5 p-4 rounded-2xl bg-red-50 ring-1 ring-red-600/20 text-sm text-red-900 space-y-2">
+                <p className="font-semibold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4" /> The customer paid less than the fare</p>
+                <p>Expected <b>{money(m.expected)}</b>, received <b>{money(m.received, m.currency ?? 'NGN')}</b>{m.currency && m.currency !== 'NGN' ? ` (in ${m.currency}, not NGN)` : ''}{m.at ? ` on ${fmtDateTime(m.at)}` : ''}. The payment stays pending and the job isn&apos;t sent to riders.</p>
+                <ol className="list-decimal ml-5 space-y-0.5">
+                  <li>Find the transaction in the Flutterwave dashboard by <span className="font-mono">{m.reference ?? verifyRefOf(selected)}</span>.</li>
+                  <li>Contact the customer. Either they pay the difference with a new booking and you refund this payment, or you refund it in full.</li>
+                </ol>
+                <p className="text-xs">Nothing is marked paid automatically.</p>
+              </div>
+            );
+          })()}
+          {selected.metadata?.paidAfterCancel && (
+            <div className="mb-5"><Notice tone="amber">Money arrived after the booking was cancelled. It&apos;s in the refund queue; pay it back from the Refunds page.</Notice></div>
+          )}
+          {isManualTransfer(selected) && (
+            <div className="mb-5"><Notice tone="blue">Paid by transfer to Riderr&apos;s own account. Flutterwave can&apos;t see these, so they&apos;re never marked failed automatically. Check the bank statement by hand.</Notice></div>
+          )}
           <Section title="Transaction">
             <InfoGrid items={[
               ['Amount', <b key="a">{money(selected.amount, selected.currency)}</b>],
@@ -207,6 +283,19 @@ export default function Payments() {
               ['Created', fmtDateTime(selected.createdAt)],
             ]} />
           </Section>
+          {(selected.metadata?.confirmedBy || selected.metadata?.paidWithReference || selected.metadata?.lastGatewayCheckAt || selected.metadata?.failedBy) && (
+            <Section title="Confirmation">
+              <InfoGrid items={[
+                ['Confirmed by', selected.metadata?.confirmedBy ? (CONFIRMED_BY[selected.metadata.confirmedBy] ?? humanize(selected.metadata.confirmedBy)) : '—'],
+                ['Reference actually paid', <span key="pw" className="font-mono text-xs break-all">{selected.metadata?.paidWithReference ?? '—'}</span>],
+                ['Last checked with Flutterwave', fmtDateTime(selected.metadata?.lastGatewayCheckAt)],
+                ...(selected.metadata?.failedBy === 'gateway_check'
+                  ? [['Marked failed by Riderr\'s check', `${GATEWAY_FAILURE[selected.metadata.failureCode] ?? humanize(selected.metadata.failureCode)} Re-checked for 24 hours; money that arrives later is still accepted.`] as [string, string]]
+                  : []),
+              ]} />
+            </Section>
+          )}
+
           <Section title="Parties">
             <InfoGrid items={[
               ['Customer', `${selected.customerId?.name ?? '—'} ${selected.customerId?.email ? `(${selected.customerId.email})` : ''}`],
@@ -258,7 +347,14 @@ export default function Payments() {
             <Section title="Audit log">
               <ul className="text-sm divide-y divide-gray-100 -my-1">
                 {selected.auditLog.map((a: any, i: number) => (
-                  <li key={i} className="py-1.5 flex justify-between gap-3"><span>{humanize(a.action)}</span><span className="text-xs text-gray-500">{fmtDateTime(a.timestamp ?? a.at)}</span></li>
+                  <li key={i} className="py-1.5 flex justify-between gap-3">
+                    <span>
+                      {humanize(a.action)}
+                      {a.details?.source && <span className="text-gray-500"> · {CONFIRMED_BY[a.details.source] ?? humanize(a.details.source)}</span>}
+                      {(a.details?.reason ?? a.reason) && <span className="text-gray-500"> · {a.details?.reason ?? a.reason}</span>}
+                    </span>
+                    <span className="text-xs text-gray-500 flex-shrink-0">{fmtDateTime(a.timestamp ?? a.at)}</span>
+                  </li>
                 ))}
               </ul>
             </Section>

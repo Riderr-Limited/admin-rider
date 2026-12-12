@@ -147,15 +147,26 @@ function CompleteRefundModal({ refund, onClose, onDone }: { refund: any; onClose
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // A completed job whose earnings sit in the rider's balance is refused (IN_RIDER_BALANCE) unless the
+  // admin chooses to take the money back out of that balance.
+  const [inRiderBalance, setInRiderBalance] = useState(false);
+  const [takeFromBalance, setTakeFromBalance] = useState(false);
 
   const submit = async () => {
     setBusy(true);
     setError('');
     try {
-      await api.completeRefund(refund.paymentId, reference.trim(), note.trim() || undefined);
+      await api.completeRefund(refund.paymentId, reference.trim(), note.trim() || undefined, takeFromBalance);
       onDone();
     } catch (e: any) {
-      setError(e.message);
+      if (e.code === 'IN_RIDER_BALANCE') {
+        setInRiderBalance(true);
+        setError("The rider's earnings for this job are in their Riderr balance. To refund anyway, tick the box below to take the money out of that balance.");
+      } else if (e.code === 'PAYOUT_IN_PROGRESS') {
+        setError("The rider is withdrawing this money right now. Try again in a few minutes.");
+      } else {
+        setError(e.message);
+      }
     } finally {
       setBusy(false);
     }
@@ -169,7 +180,7 @@ function CompleteRefundModal({ refund, onClose, onDone }: { refund: any; onClose
       footer={
         <div className="flex gap-2">
           <button onClick={onClose} className={`${btnSecondary} flex-1`}>Cancel</button>
-          <button onClick={submit} disabled={busy || !sent || !reference.trim()} className={`${btnSuccess} flex-1`}>{busy ? 'Saving…' : 'Record refund'}</button>
+          <button onClick={submit} disabled={busy || !sent || !reference.trim() || (inRiderBalance && !takeFromBalance)} className={`${btnSuccess} flex-1`}>{busy ? 'Saving…' : 'Record refund'}</button>
         </div>
       }
     >
@@ -190,6 +201,12 @@ function CompleteRefundModal({ refund, onClose, onDone }: { refund: any; onClose
           <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="e.g. Refunded from Flutterwave dashboard" className={`${inputCls} resize-none`} />
         </Field>
         {error && <Notice tone="red">{error}</Notice>}
+        {inRiderBalance && (
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 ring-1 ring-red-200 cursor-pointer text-sm text-red-900">
+            <input type="checkbox" checked={takeFromBalance} onChange={e => setTakeFromBalance(e.target.checked)} className="w-4 h-4 mt-0.5 accent-red-600" />
+            <span>Take this job&apos;s earnings out of the rider&apos;s balance and record the refund.</span>
+          </label>
+        )}
       </div>
     </Modal>
   );

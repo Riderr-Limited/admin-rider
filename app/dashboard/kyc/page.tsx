@@ -98,6 +98,7 @@ export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
                       <CheckChip label="NIN" status={a.kyc?.nin?.status} />
                       <CheckChip label="Selfie" status={a.kyc?.face?.status} />
                       {a.kyc?.vehicle?.status && <CheckChip label="Vehicle" status={a.kyc.vehicle.status} />}
+                      {a.kyc?.vehicle?.plate?.status && <PlateChip status={a.kyc.vehicle.plate.status} />}
                     </div>
                   </div>
                   <div className="flex items-center gap-3 sm:flex-col sm:items-end">
@@ -121,6 +122,49 @@ export default function Kyc({ onChange }: { onChange?: () => void } = {}) {
       )}
     </div>
   );
+}
+
+// Plate looked up on the national register (through Prembly). It never approves anything by itself.
+const PLATE_ATTENTION = ['mismatch', 'not_found'];
+function PlateChip({ status }: { status: string }) {
+  if (PLATE_ATTENTION.includes(status)) return <Badge tone="amber">Plate: {status === 'not_found' ? 'not on register' : 'register differs'}</Badge>;
+  if (status === 'unavailable') return <Badge tone="gray">Plate: register unavailable</Badge>;
+  if (['verified', 'match', 'matched', 'found', 'passed'].includes(status)) return <Badge tone="green">Plate on register</Badge>;
+  return <Badge tone="gray">Plate: {humanize(status)}</Badge>;
+}
+
+function PlateRegister({ data }: { data: any }) {
+  const plate = data.plate ?? data.vehicle?.plate;
+  if (!plate) return null;
+  // The last check was for a different plate than the one saved: it says nothing about the saved plate.
+  if (data.plateCheckedIsSaved === false) {
+    return <Notice tone="blue">The last register check was for a different plate ({plate.plateNumber ?? 'unknown'}) than the one saved, so it says nothing about the saved plate. Check the papers as usual.</Notice>;
+  }
+  if (data.plateVerified) {
+    return <Notice tone="green">Plate {plate.plateNumber} matches the national register.</Notice>;
+  }
+  if (plate.status === 'unavailable') {
+    return <Notice tone="blue">The national register couldn&apos;t be checked. Check the papers as usual.</Notice>;
+  }
+  if (data.plateNeedsAttention || PLATE_ATTENTION.includes(plate.status)) {
+    const det = data.vehicle?.details ?? {};
+    return (
+      <Notice tone="amber">
+        <p className="font-semibold">
+          {plate.status === 'not_found' ? `Plate ${plate.plateNumber} wasn't found on the national register.` : `The national register doesn't match what the rider entered for ${plate.plateNumber}.`}
+          {' '}Look closely at the papers.
+        </p>
+        {plate.status === 'mismatch' && (
+          <ul className="mt-1.5 space-y-0.5 text-xs">
+            <li>Make: register says <b>{plate.vehicleName ?? '—'}</b>, rider entered <b>{[det.vehicleMake, det.vehicleModel].filter(Boolean).join(' ') || '—'}</b>{plate.matches?.make === false ? ' (differs)' : ''}</li>
+            <li>Colour: register says <b>{plate.vehicleColor ?? '—'}</b>, rider entered <b>{det.vehicleColor ?? '—'}</b>{plate.matches?.color === false ? ' (differs)' : ''}</li>
+          </ul>
+        )}
+        {plate.checkedAt && <p className="text-xs mt-1 opacity-80">Checked {fmtDateTime(plate.checkedAt)}</p>}
+      </Notice>
+    );
+  }
+  return null;
 }
 
 function CheckChip({ label, status }: { label: string; status?: string }) {
@@ -281,6 +325,7 @@ function KycReview({ driverId, onClose, onDone }: { driverId: string; onClose: (
             ['Make / model', [vehicle.details?.vehicleMake, vehicle.details?.vehicleModel, vehicle.details?.vehicleYear].filter(Boolean).join(' ') || '—'],
             ['Required', (vehicle.required ?? []).map(humanize).join(', ') || '—'],
           ]} />
+          <div className="mt-3"><PlateRegister data={data} /></div>
           {vehicleMissing.length > 0 && (
             <p className="text-sm text-amber-700 mt-3 flex items-start gap-1.5"><AlertTriangle className="w-4 h-4 mt-0.5" />Not uploaded yet: {vehicleMissing.map(humanize).join(', ')}</p>
           )}

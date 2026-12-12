@@ -188,8 +188,15 @@ export const api = {
 
   // Refund queue — Riderr never moves the money: refund in Flutterwave first, then record it here.
   getRefunds: (params?: Params) => request<any>(`/admin/refunds${qs(params)}`),
-  completeRefund: (paymentId: string, reference: string, note?: string) =>
-    request<any>(`/admin/refunds/${paymentId}/complete`, json('POST', { reference, ...(note ? { note } : {}) })),
+  // takeFromRiderBalance: refund a completed job whose earnings sit in the rider's balance (else 400 IN_RIDER_BALANCE).
+  completeRefund: (paymentId: string, reference: string, note?: string, takeFromRiderBalance = false) =>
+    request<any>(`/admin/refunds/${paymentId}/complete`, json('POST', {
+      reference, ...(note ? { note } : {}), ...(takeFromRiderBalance ? { takeFromRiderBalance: true } : {}),
+    })),
+
+  // Ask Flutterwave about one payment now and apply the answer. Takes the payment's reference or any
+  // of its checkoutRefs. 200 with data.status successful|pending (code AMOUNT_MISMATCH possible), 400 PAYMENT_FAILED.
+  verifyPayment: (reference: string) => request<any>(`/payments/verify/${encodeURIComponent(reference)}`),
 
   // Rider payouts (Flutterwave transfers of in-app earnings)
   getPayouts: (params?: Params) => request<any>(`/admin/payouts${qs(params)}`),
@@ -228,7 +235,12 @@ export const api = {
   getRiderRewards: (params?: Params) => request<any>(`/admin/rider-rewards${qs(params)}`),
   cancelRiderReward: (id: string, reason: string) =>
     request<any>(`/admin/rider-rewards/${id}/cancel`, json('POST', { reason })),
+  // kind: earnings | bonus. status: processing | paid | failed | unsure
   getRiderWithdrawals: (params?: Params) => request<any>(`/admin/rider-withdrawals${qs(params)}`),
+  // For an `unsure` withdrawal (or one stuck in processing over 10 min), after checking Flutterwave.
+  // sent: true marks the jobs paid; false puts the money back in the rider's balance.
+  resolveRiderWithdrawal: (id: string, sent: boolean) =>
+    request<any>(`/admin/rider-withdrawals/${id}/resolve`, json('POST', { sent })),
 
   // Support tickets — admin CRUD under /admin, the message thread under /v1/support
   getSupportTickets: (params?: Params) => request<any>(`/admin/support-tickets${qs(params)}`),

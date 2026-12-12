@@ -93,6 +93,7 @@ export default function RiderrDashboard() {
   const [chatUnread, setChatUnread] = useState(0);
   const [notifUnread, setNotifUnread] = useState(0);
   const [deepLinkDeliveryId, setDeepLinkDeliveryId] = useState<string | null>(null);
+  const [deepLinkPaymentId, setDeepLinkPaymentId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [queue, setQueue] = useState<QueueCounts>({});
   const [deliveriesStatus, setDeliveriesStatus] = useState<string | null>(null);
@@ -162,7 +163,7 @@ export default function RiderrDashboard() {
     notifications: notifUnread,
     kyc: queue.kyc ?? 0,
     refunds: queue.refunds ?? 0,
-    payouts: queue.payouts ?? 0,
+    payouts: (queue.payouts ?? 0) + (queue.withdrawalsUnsure ?? 0),
     support: queue.support ?? 0,
   } as Partial<Record<PageType, number>>)[id] ?? 0;
 
@@ -309,7 +310,9 @@ export default function RiderrDashboard() {
           {currentPage === 'orders' && <Orders />}
           {currentPage === 'companies' && <Companies />}
           {currentPage === 'partners' && <Partners />}
-          {currentPage === 'payments' && <Payments />}
+          {currentPage === 'payments' && (
+            <Payments initialPaymentId={deepLinkPaymentId} onConsumeInitialPaymentId={() => setDeepLinkPaymentId(null)} />
+          )}
           {currentPage === 'support' && <Support />}
           {currentPage === 'contact' && <Contact />}
           {currentPage === 'notifications' && (
@@ -317,6 +320,7 @@ export default function RiderrDashboard() {
               onNavigate={(page, meta) => {
                 setCurrentPage(page as PageType);
                 if (meta?.deliveryId) setDeepLinkDeliveryId(meta.deliveryId);
+                if (meta?.paymentId) setDeepLinkPaymentId(meta.paymentId);
               }}
               onUnreadCountChange={setNotifUnread}
             />
