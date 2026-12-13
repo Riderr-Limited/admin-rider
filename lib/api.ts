@@ -200,6 +200,8 @@ export const api = {
 
   // Rider payouts (Flutterwave transfers of in-app earnings)
   getPayouts: (params?: Params) => request<any>(`/admin/payouts${qs(params)}`),
+  // Why withdrawals fail: tests the Flutterwave key (read-only balance lookup), IPs and recent failures
+  getPayoutSetupCheck: () => request<any>('/admin/payouts/setup-check'),
   retryPayout: (paymentId: string, confirmedNotSent = false) =>
     request<any>(`/admin/payouts/${paymentId}/retry`, json('POST', confirmedNotSent ? { confirmedNotSent: true } : {})),
 

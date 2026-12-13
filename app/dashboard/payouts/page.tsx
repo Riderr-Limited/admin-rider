@@ -6,6 +6,7 @@ import { api, type ApiError } from '@/lib/api';
 import PageHeader from '../PageHeader';
 import Pagination from '../Pagination';
 import RiderWithdrawals from '../RiderWithdrawals';
+import PayoutSetupCheck from '../PayoutSetupCheck';
 import { Badge, Card, EmptyState, LoadingBlock, Modal, Notice, Tabs, btnSecondary, btnDanger, fmtDateTime, money, humanize, errorText } from '../ui';
 
 const ACTION_TEXT: Record<string, string> = {
@@ -21,6 +22,8 @@ export default function Payouts({ onChange }: { onChange?: () => void } = {}) {
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-[1600px] mx-auto">
       <PageHeader icon={Send} title="Rider payouts" subtitle="Rider withdrawals and company payouts that need attention" gradient="from-indigo-500 to-blue-600" />
+
+      <PayoutSetupCheck />
 
       <div className="inline-flex p-1 bg-gray-200/70 rounded-xl mb-4">
         {([['withdrawals', 'Rider withdrawals'], ['company', 'Company payouts']] as [View, string][]).map(([id, label]) => (

@@ -9,8 +9,8 @@ import { Badge, Card, EmptyState, LoadingBlock, Modal, Notice, Tabs, btnSecondar
 // What to do about a failed withdrawal, by failureCode. Only PAYOUT_BANK_DETAILS is on the rider's side.
 const FAILURE_FIX: Record<string, string> = {
   PAYOUT_BALANCE_LOW: 'Fund the NGN payout balance in Flutterwave (or settle collections to the Flutterwave balance).',
-  PAYOUT_IP_NOT_WHITELISTED: "Add Render's outbound IPs in Flutterwave, or turn IP whitelisting off.",
-  PAYOUT_NOT_ENABLED: 'Ask Flutterwave to enable transfers.',
+  PAYOUT_IP_NOT_WHITELISTED: "Flutterwave only accepts transfers from whitelisted IPs and Render's IP changes. Set FLW_PROXY_URL (static-IP proxy) on Render and whitelist its IP. See the payout setup check at the top.",
+  PAYOUT_NOT_ENABLED: 'Ask Flutterwave to enable transfers on the live account. Flutterwave also says "Please contact your account administrator" when the IP isn\'t whitelisted, so check the IPs in the payout setup check too.',
   PAYOUT_KEY_REJECTED: 'Check FLW_SECRET_KEY on Render.',
   PAYOUT_BANK_DETAILS: "The rider's bank refused it. The rider needs to fix their bank account.",
 };
