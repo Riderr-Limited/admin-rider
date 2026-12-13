@@ -273,13 +273,24 @@ export const api = {
   exportData: (dataType: 'users' | 'drivers' | 'deliveries' | 'payments', params?: Params) =>
     request<any>(`/admin/export/${dataType}${qs(params)}`),
 
-  // Partners (list is unpaginated and returns toPublicJSON(), keyed by `id`)
+  // Merchants (shops using the Merchant API). Rows keyed by `id`, each with `owed`.
   getPartners: (params?: Params) => request<any>(`/admin/partners${qs(params)}`),
   getPartnerById: (id: string) => request<any>(`/admin/partners/${id}`),
-  createPartner: (body: object) => request<any>('/admin/partners', json('POST', body)),
-  suspendPartner: (id: string) => request<any>(`/admin/partners/${id}/suspend`, json('PATCH')),
-  activatePartner: (id: string) => request<any>(`/admin/partners/${id}/activate`, json('PATCH')),
-  regeneratePartnerSecret: (id: string) => request<any>(`/admin/partners/${id}/regenerate-secret`, json('POST')),
+  approvePartner: (id: string, body: { note?: string; creditLimit?: number }) =>
+    request<any>(`/admin/partners/${id}/approve`, json('PATCH', body)),
+  rejectPartner: (id: string, reason: string) => request<any>(`/admin/partners/${id}/reject`, json('PATCH', { reason })),
+  suspendPartner: (id: string, reason: string) => request<any>(`/admin/partners/${id}/suspend`, json('PATCH', { reason })),
+  activatePartner: (id: string, note?: string) => request<any>(`/admin/partners/${id}/activate`, json('PATCH', note ? { note } : {})),
+  // Returns the billing summary (not the merchant)
+  setPartnerCreditLimit: (id: string, creditLimit: number) =>
+    request<any>(`/admin/partners/${id}/credit-limit`, json('PATCH', { creditLimit })),
+  getPartnerBillingSummary: () => request<any>('/admin/partners/billing/summary'),
+  getPartnerLedger: (id: string, params?: Params) => request<any>(`/admin/partners/${id}/ledger${qs(params)}`),
+  addPartnerSettlement: (id: string, body: { amount: number; paymentReference?: string; paidAt?: string; note?: string }) =>
+    request<any>(`/admin/partners/${id}/settlements`, json('POST', body)),
+  addPartnerAdjustment: (id: string, body: { amount: number; note: string; deliveryId?: string }) =>
+    request<any>(`/admin/partners/${id}/adjustments`, json('POST', body)),
+  getPartnerWebhookEvents: (id: string, params?: Params) => request<any>(`/admin/partners/${id}/webhook-events${qs(params)}`),
 
   // Admin chat
   getChatConversations: (params?: Params) => request<any>(`/admin/chat/conversations${qs(params)}`),

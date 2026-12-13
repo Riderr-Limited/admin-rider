@@ -66,9 +66,12 @@ interface DeliveriesProps {
   onConsumeInitialDeliveryId?: () => void;
   initialStatus?: string | null;
   onConsumeInitialStatus?: () => void;
+  /** Open filtered to one merchant's deliveries (from the Merchants page). */
+  initialPartner?: { id: string; name: string } | null;
+  onConsumeInitialPartner?: () => void;
 }
 
-export default function Deliveries({ initialDeliveryId, onConsumeInitialDeliveryId, initialStatus, onConsumeInitialStatus }: DeliveriesProps = {}) {
+export default function Deliveries({ initialDeliveryId, onConsumeInitialDeliveryId, initialStatus, onConsumeInitialStatus, initialPartner, onConsumeInitialPartner }: DeliveriesProps = {}) {
   const [deliveries, setDeliveries] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -77,7 +80,14 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
     if (initialStatus) { setStatus(initialStatus); onConsumeInitialStatus?.(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialStatus]);
-  const [source, setSource] = useState('');
+  const [source, setSource] = useState(initialPartner ? 'partner_api' : '');
+  const [partner, setPartner] = useState<{ id: string; name: string } | null>(initialPartner ?? null);
+  const [orderRef, setOrderRef] = useState('');
+  const debouncedRef = useDebounced(orderRef);
+  useEffect(() => {
+    if (initialPartner) { setPartner(initialPartner); setSource('partner_api'); onConsumeInitialPartner?.(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPartner]);
   const [companyId, setCompanyId] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -101,7 +111,11 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
   const fetchDeliveries = useCallback(async () => {
     setLoading(true);
     try {
-      const filters = { source, companyId, startDate, endDate: endDate ? `${endDate}T23:59:59` : '' };
+      const filters = {
+        source, companyId, startDate, endDate: endDate ? `${endDate}T23:59:59` : '',
+        ...(source === 'partner_api' && partner ? { partnerId: partner.id } : {}),
+        ...(source === 'partner_api' && debouncedRef.trim() ? { partnerOrderRef: debouncedRef.trim() } : {}),
+      };
       const special = SPECIAL[status as SpecialView];
       if (special) {
         const lists = await Promise.all(special.statuses.map(st => api.getDeliveries({ ...filters, status: st, page: 1, limit: SPECIAL_SCAN })));
@@ -121,10 +135,10 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
     } finally {
       setLoading(false);
     }
-  }, [page, status, source, companyId, startDate, endDate]);
+  }, [page, status, source, companyId, startDate, endDate, partner, debouncedRef]);
 
   useEffect(() => { fetchDeliveries(); }, [fetchDeliveries]);
-  useEffect(() => { setPage(1); }, [status, source, companyId, startDate, endDate]);
+  useEffect(() => { setPage(1); }, [status, source, companyId, startDate, endDate, partner, debouncedRef]);
 
   const openDetails = useCallback(async (id: string) => {
     setSelected((prev: any) => prev ?? { loading: true });
@@ -195,8 +209,17 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
           <select value={source} onChange={(e) => setSource(e.target.value)} className={selectCls}>
             <option value="">All sources</option>
             <option value="app">Riderr app</option>
-            <option value="partner_api">Partner API</option>
+            <option value="partner_api">Merchant API</option>
           </select>
+          {source === 'partner_api' && (
+            <input value={orderRef} onChange={(e) => setOrderRef(e.target.value)} placeholder="Merchant order ref" className={selectCls} />
+          )}
+          {source === 'partner_api' && partner && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-cyan-50 text-cyan-800 text-sm font-semibold ring-1 ring-cyan-600/20">
+              <Handshake className="w-4 h-4" /> {partner.name}
+              <button onClick={() => setPartner(null)} className="ml-1 text-cyan-600 hover:text-cyan-900" title="Show all merchants">×</button>
+            </span>
+          )}
           <select value={companyId} onChange={(e) => setCompanyId(e.target.value)} className={selectCls}>
             <option value="">All companies</option>
             {companies.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}
@@ -232,7 +255,7 @@ export default function Deliveries({ initialDeliveryId, onConsumeInitialDelivery
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-semibold text-gray-900 font-mono text-sm">{refOf(d)}</h3>
-                        {d.source === 'partner_api' && <Badge tone="cyan"><Handshake className="w-3 h-3" /> {d.partnerId?.businessName ?? 'Partner'}</Badge>}
+                        {d.source === 'partner_api' && <Badge tone="cyan"><Handshake className="w-3 h-3" /> {d.partnerId?.businessName ?? 'Merchant'}</Badge>}
                         {lockedStage(d) && <Badge tone="red"><Lock className="w-3 h-3" /> {lockedStage(d) === 'pickup' ? 'Pickup' : 'Drop-off'} code locked</Badge>}
                         {isScheduled(d) && <Badge tone="indigo"><CalendarClock className="w-3 h-3" /> {fmtDateTime(d.schedule.scheduledFor)}{d.schedule.hold ? '' : ' (released)'}</Badge>}
                       </div>
@@ -389,7 +412,7 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
   return (
     <Modal
       title={<span className="font-mono">{refOf(d)}</span>}
-      subtitle={<span className="flex flex-wrap gap-1.5 mt-1"><Badge status={d.status} />{d.source === 'partner_api' && <Badge tone="cyan">Partner API</Badge>}{d.isDeleted && <Badge tone="red">Deleted</Badge>}</span>}
+      subtitle={<span className="flex flex-wrap gap-1.5 mt-1"><Badge status={d.status} />{d.source === 'partner_api' && <Badge tone="cyan">Merchant API</Badge>}{d.isDeleted && <Badge tone="red">Deleted</Badge>}</span>}
       size="xl"
       onClose={onClose}
       footer={(settable.length > 0 || CANCELLABLE.includes(d.status)) && (
@@ -492,7 +515,7 @@ function DeliveryDetail({ data, busy, onClose, onAssign, onStatus, onCancel }: {
           ['Rider', <span key="r">{driverName(d)} {d.driverId?.userId?.phone && <a href={`tel:${d.driverId.userId.phone}`} className="text-blue-600 ml-1 inline-flex items-center gap-0.5"><Phone className="w-3 h-3" />{d.driverId.userId.phone}</a>}</span>],
           ['Rider vehicle', d.driverId ? `${humanize(d.driverId.vehicleType)} ${d.driverId.plateNumber ?? ''}` : '—'],
           ['Company', d.companyId?.name ?? d.companyDetails?.name ?? '—'],
-          ['Partner', d.partnerId?.businessName ? `${d.partnerId.businessName}${d.partnerOrderRef ? ` (ref ${d.partnerOrderRef})` : ''}` : '—'],
+          ['Merchant', d.partnerId?.businessName ? `${d.partnerId.businessName}${d.partnerOrderRef ? ` (ref ${d.partnerOrderRef})` : ''}` : '—'],
         ]} />
       </Section>
 

@@ -18,7 +18,7 @@ import Payments from './payments/page';
 import Support from './support/page';
 import Contact from './contact/page';
 import Notifications from './notifications/page';
-import Partners from './partners/page';
+import Merchants from './partners/page';
 import Profile from './ProfileTab';
 import Chat from './chat/page';
 import Kyc from './kyc/page';
@@ -54,7 +54,7 @@ const navGroups: { label: string; items: NavItem[] }[] = [
       { id: 'kyc', name: 'Rider verification', icon: ShieldCheck },
       { id: 'riders', name: 'Riders', icon: Bike },
       { id: 'companies', name: 'Companies', icon: Building2 },
-      { id: 'partners', name: 'API Partners', icon: Handshake },
+      { id: 'partners', name: 'Merchants', icon: Handshake },
     ],
   },
   {
@@ -97,6 +97,7 @@ export default function RiderrDashboard() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [queue, setQueue] = useState<QueueCounts>({});
   const [deliveriesStatus, setDeliveriesStatus] = useState<string | null>(null);
+  const [deliveriesPartner, setDeliveriesPartner] = useState<{ id: string; name: string } | null>(null);
 
   // Keep the active tab in the URL hash so a refresh or back button returns to the same page.
   const setCurrentPage = useCallback((p: PageType) => {
@@ -165,6 +166,7 @@ export default function RiderrDashboard() {
     refunds: queue.refunds ?? 0,
     payouts: (queue.payouts ?? 0) + (queue.withdrawalsUnsure ?? 0),
     support: queue.support ?? 0,
+    partners: queue.merchants ?? 0,
   } as Partial<Record<PageType, number>>)[id] ?? 0;
 
   // From the work queue: open the page, pre-filtered where it helps.
@@ -303,13 +305,20 @@ export default function RiderrDashboard() {
               initialDeliveryId={deepLinkDeliveryId}
               initialStatus={deliveriesStatus}
               onConsumeInitialStatus={() => setDeliveriesStatus(null)}
+              initialPartner={deliveriesPartner}
+              onConsumeInitialPartner={() => setDeliveriesPartner(null)}
               onConsumeInitialDeliveryId={() => setDeepLinkDeliveryId(null)}
             />
           )}
           {currentPage === 'rides' && <Rides />}
           {currentPage === 'orders' && <Orders />}
           {currentPage === 'companies' && <Companies />}
-          {currentPage === 'partners' && <Partners />}
+          {currentPage === 'partners' && (
+            <Merchants
+              onChange={refreshBadges}
+              onOpenDeliveries={(p) => { setDeliveriesPartner(p); setCurrentPage('deliveries'); }}
+            />
+          )}
           {currentPage === 'payments' && (
             <Payments initialPaymentId={deepLinkPaymentId} onConsumeInitialPaymentId={() => setDeepLinkPaymentId(null)} />
           )}

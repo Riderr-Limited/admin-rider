@@ -40,6 +40,7 @@ export function paidWith(method?: string | null) {
   return ({
     checkout: 'Not paid yet', opay: 'OPay', ussd: 'USSD', bank_transfer: 'Bank transfer', card: 'Card',
     manual_bank_transfer: "Transfer to Riderr's account", cash: 'Cash (older booking)',
+    merchant_billed: 'Billed to the merchant',
   } as Record<string, string>)[method] ?? humanize(method);
 }
 
@@ -59,6 +60,7 @@ export function errorText(e: any): string {
       `${j.referenceId ?? String(j.id ?? '').slice(-8)} (${humanize(j.type).toLowerCase()}, ${humanize(j.status).toLowerCase()})`);
     return jobs.length ? `${base} Their current jobs: ${jobs.join(', ')}.` : base;
   }
+  if (e?.code === 'MERCHANT_BILLED') return "This is a merchant order: Riderr didn't take the shopper's money, so there's nothing to refund. Correct the merchant's balance with an adjustment on the Merchants page instead.";
   if (e?.code === 'PAYMENT_REQUIRED') return "The customer hasn't paid for this errand yet, so it can't be assigned.";
   return e?.message ?? 'Something went wrong';
 }
@@ -87,6 +89,8 @@ export const STATUS_TONE: Record<string, string> = {
   partially_recovered: 'amber',
   // errand item money
   sent: 'green', not_sent: 'gray', unsure: 'orange',
+  // merchant webhooks
+  sending: 'amber', no_endpoint: 'gray',
 };
 
 const TONES: Record<string, string> = {
