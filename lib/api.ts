@@ -7,6 +7,15 @@ function getToken() {
 
 // Builds a query string, dropping empty/undefined values so the backend
 // doesn't receive filters like `?status=` (which some handlers treat as set).
+export type MerchantBillingBody = {
+  billingMode?: 'prepaid' | 'postpaid';
+  billingPeriod?: 'weekly' | 'monthly';
+  paymentTermsDays?: number;
+  creditLimit?: number;
+  /** true: only admins can change the mode or period (the merchant gets 403 BILLING_LOCKED). */
+  billingLocked?: boolean;
+};
+
 function qs(params?: Record<string, string | number | boolean | undefined | null>) {
   if (!params) return '';
   const clean: Record<string, string> = {};
@@ -276,20 +285,30 @@ export const api = {
   // Merchants (shops using the Merchant API). Rows keyed by `id`, each with `owed`.
   getPartners: (params?: Params) => request<any>(`/admin/partners${qs(params)}`),
   getPartnerById: (id: string) => request<any>(`/admin/partners/${id}`),
-  approvePartner: (id: string, body: { note?: string; creditLimit?: number }) =>
+  approvePartner: (id: string, body: MerchantBillingBody & { note?: string }) =>
     request<any>(`/admin/partners/${id}/approve`, json('PATCH', body)),
   rejectPartner: (id: string, reason: string) => request<any>(`/admin/partners/${id}/reject`, json('PATCH', { reason })),
   suspendPartner: (id: string, reason: string) => request<any>(`/admin/partners/${id}/suspend`, json('PATCH', { reason })),
   activatePartner: (id: string, note?: string) => request<any>(`/admin/partners/${id}/activate`, json('PATCH', note ? { note } : {})),
-  // Returns the billing summary (not the merchant)
-  setPartnerCreditLimit: (id: string, creditLimit: number) =>
-    request<any>(`/admin/partners/${id}/credit-limit`, json('PATCH', { creditLimit })),
+  // Prepaid/postpaid, period, terms, credit limit. Returns the billing summary.
+  setPartnerBilling: (id: string, body: MerchantBillingBody) => request<any>(`/admin/partners/${id}/billing`, json('PATCH', body)),
   getPartnerBillingSummary: () => request<any>('/admin/partners/billing/summary'),
   getPartnerLedger: (id: string, params?: Params) => request<any>(`/admin/partners/${id}/ledger${qs(params)}`),
+  getPartnerPayments: (id: string, params?: Params) => request<any>(`/admin/partners/${id}/payments${qs(params)}`),
   addPartnerSettlement: (id: string, body: { amount: number; paymentReference?: string; paidAt?: string; note?: string }) =>
     request<any>(`/admin/partners/${id}/settlements`, json('POST', body)),
   addPartnerAdjustment: (id: string, body: { amount: number; note: string; deliveryId?: string }) =>
     request<any>(`/admin/partners/${id}/adjustments`, json('POST', body)),
+  // Invoices (postpaid merchants)
+  getMerchantInvoices: (params?: Params) => request<any>(`/admin/partners/invoices${qs(params)}`),
+  getMerchantInvoice: (invoiceId: string) => request<any>(`/admin/partners/invoices/${invoiceId}`),
+  getPartnerInvoices: (id: string, params?: Params) => request<any>(`/admin/partners/${id}/invoices${qs(params)}`),
+  invoicePartnerNow: (id: string) => request<any>(`/admin/partners/${id}/invoices`, json('POST', {})),
+  // Merchant delivery pricing (straight-line km)
+  getMerchantPricing: () => request<any>('/admin/partners/pricing'),
+  updateMerchantPricing: (body: Record<string, unknown>) => request<any>('/admin/partners/pricing', json('PATCH', body)),
+  previewMerchantPricing: (params: { km: number; weight?: number; itemType?: string }) =>
+    request<any>(`/admin/partners/pricing/preview${qs(params)}`),
   getPartnerWebhookEvents: (id: string, params?: Params) => request<any>(`/admin/partners/${id}/webhook-events${qs(params)}`),
 
   // Admin chat

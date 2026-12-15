@@ -1,12 +1,13 @@
 import { api } from '@/lib/api';
 
 // Things that need a person. Each entry is counted with a cheap `limit=1` request.
-export type QueueKey = 'kyc' | 'refunds' | 'payouts' | 'withdrawalsUnsure' | 'commissions' | 'unassigned' | 'support' | 'withdrawals' | 'merchants';
+export type QueueKey = 'kyc' | 'refunds' | 'payouts' | 'withdrawalsUnsure' | 'commissions' | 'unassigned' | 'support' | 'withdrawals' | 'merchants' | 'merchantInvoicesOverdue';
 export type QueueCounts = Partial<Record<QueueKey, number>>;
 
 export const QUEUE: { key: QueueKey; label: (n: number) => string; page: string; action: string }[] = [
   { key: 'kyc', page: 'kyc', label: n => `rider${n === 1 ? '' : 's'} waiting for approval`, action: 'Review' },
   { key: 'merchants', page: 'partners', label: n => `merchant${n === 1 ? '' : 's'} waiting for approval`, action: 'Review' },
+  { key: 'merchantInvoicesOverdue', page: 'partners:invoices', label: n => `overdue merchant invoice${n === 1 ? '' : 's'}`, action: 'Chase' },
   { key: 'refunds', page: 'refunds', label: n => `refund${n === 1 ? '' : 's'} to pay back`, action: 'Refund' },
   { key: 'withdrawalsUnsure', page: 'payouts', label: n => `rider withdrawal${n === 1 ? '' : 's'} to check in Flutterwave`, action: 'Resolve' },
   { key: 'payouts', page: 'payouts', label: n => `failed company payout${n === 1 ? '' : 's'}`, action: 'Retry' },
@@ -34,6 +35,7 @@ export async function fetchQueueCounts(): Promise<QueueCounts> {
     ['support', api.getSupportTickets({ status: 'open', limit: 1 })],
     ['withdrawals', api.getRiderWithdrawals({ status: 'failed', kind: 'bonus', limit: 1 })],
     ['merchants', api.getPartners({ status: 'pending_review', limit: 1 })],
+    ['merchantInvoicesOverdue', api.getMerchantInvoices({ status: 'overdue', limit: 1 })],
   ];
   const results = await Promise.allSettled(calls.map(([, p]) => p));
   const out: QueueCounts = {};

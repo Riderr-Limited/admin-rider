@@ -98,6 +98,7 @@ export default function RiderrDashboard() {
   const [queue, setQueue] = useState<QueueCounts>({});
   const [deliveriesStatus, setDeliveriesStatus] = useState<string | null>(null);
   const [deliveriesPartner, setDeliveriesPartner] = useState<{ id: string; name: string } | null>(null);
+  const [merchantsView, setMerchantsView] = useState<string | null>(null);
 
   // Keep the active tab in the URL hash so a refresh or back button returns to the same page.
   const setCurrentPage = useCallback((p: PageType) => {
@@ -166,13 +167,15 @@ export default function RiderrDashboard() {
     refunds: queue.refunds ?? 0,
     payouts: (queue.payouts ?? 0) + (queue.withdrawalsUnsure ?? 0),
     support: queue.support ?? 0,
-    partners: queue.merchants ?? 0,
+    partners: (queue.merchants ?? 0) + (queue.merchantInvoicesOverdue ?? 0),
   } as Partial<Record<PageType, number>>)[id] ?? 0;
 
   // From the work queue: open the page, pre-filtered where it helps.
   const openQueue = (page: string) => {
     if (page === 'deliveries') setDeliveriesStatus('created');
-    setCurrentPage(page as PageType);
+    const [base, sub] = page.split(':');
+    if (base === 'partners' && sub) setMerchantsView(sub);
+    setCurrentPage(base as PageType);
   };
   const currentName = navGroups.flatMap(g => g.items).find(i => i.id === currentPage)?.name ?? 'Profile';
 
@@ -316,6 +319,8 @@ export default function RiderrDashboard() {
           {currentPage === 'partners' && (
             <Merchants
               onChange={refreshBadges}
+              initialView={merchantsView}
+              onConsumeInitialView={() => setMerchantsView(null)}
               onOpenDeliveries={(p) => { setDeliveriesPartner(p); setCurrentPage('deliveries'); }}
             />
           )}
@@ -327,7 +332,9 @@ export default function RiderrDashboard() {
           {currentPage === 'notifications' && (
             <Notifications
               onNavigate={(page, meta) => {
-                setCurrentPage(page as PageType);
+                const [base, sub] = page.split(':');
+                if (base === 'partners' && sub) setMerchantsView(sub);
+                setCurrentPage(base as PageType);
                 if (meta?.deliveryId) setDeepLinkDeliveryId(meta.deliveryId);
                 if (meta?.paymentId) setDeepLinkPaymentId(meta.paymentId);
               }}
